@@ -34,6 +34,9 @@ class RulesConfig(BaseModel):
     diff_threshold: int = Field(28, ge=1, le=255, description="seuil de différence de niveau de gris")
     global_change_ratio: float = Field(0.35, gt=0, le=1, description="au-delà : changement d'éclairage")
     calm_seconds: float = Field(8, ge=0, description="délai sans personne avant analyse statique")
+    parked_vehicle_s: float = Field(
+        300, ge=0, description="véhicule venu avec une personne : scène occupée tant qu'il reste (max)"
+    )
     visit_gap_s: float = Field(15, ge=0, description="délai sans acteur pour clore un passage")
     candidate_timeout_s: float = Field(30, gt=0, description="absence tolérée d'un candidat")
     clear_seconds: float = Field(60, gt=0, description="absence d'un dépôt avant « enlevé »")

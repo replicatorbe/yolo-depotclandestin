@@ -15,7 +15,7 @@ Un dépôt n'est pas reconnu par sa forme (les objets sont trop variés) mais pa
    (éclairage, saisons).
 2. **Acteurs** : un modèle YOLO repère les personnes et les véhicules. Tant qu'une personne est
    près de la zone, aucune décision n'est prise (on ne confond pas « je dépose mes bouteilles »
-   et « je laisse un sac »). Les véhicules à l'arrêt sont ignorés.
+   et « je laisse un sac »). Un véhicule arrivé avec une personne garde la scène « occupée » tant qu'il reste (on décharge souvent à l'abri du coffre) ; un véhicule simplement garé est ignoré.
 3. **Objets en observation** : une fois la scène calme, toute région nouvelle dans la zone au
    sol devient un candidat.
 4. **Confirmation** : un candidat présent au même endroit pendant `static_seconds` (5 min par
@@ -84,6 +84,7 @@ uv run depotwatch replay cam1 video.mp4 # rejoue une vidéo (réglages, essais)
 | `diff_threshold` | 28 | sensibilité : plus bas = détecte des objets moins contrastés, plus de fausses alertes |
 | `global_change_ratio` | 0.35 | au-delà de cette part de zone modifiée : changement d'éclairage |
 | `calm_seconds` | 8 | délai sans personne avant d'analyser la scène |
+| `parked_vehicle_s` | 300 | un véhicule arrivé avec une personne garde la scène « occupée » tant qu'il reste (la personne qui décharge est souvent masquée) |
 | `clear_seconds` | 60 | absence de l'objet avant de le déclarer « enlevé » |
 
 ## Interface web

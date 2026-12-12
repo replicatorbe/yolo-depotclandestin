@@ -154,8 +154,12 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--out", default="datasets/depots", type=Path)
     p.add_argument("--max-per-class", type=int, default=300)
-    p.add_argument("--split", default="validation", choices=["train", "validation", "test"],
-                   help="validation : métadonnées légères (conseillé pour démarrer) ; train : ~2 Go de métadonnées")
+    p.add_argument(
+        "--split",
+        default="validation",
+        choices=["train", "validation", "test"],
+        help="validation : métadonnées légères (conseillé pour démarrer) ; train : ~2 Go de métadonnées",
+    )
     p.add_argument("--skip-open-images", action="store_true")
     p.add_argument("--roboflow", action="append", default=[], help="espace/projet/version (répétable)")
     args = p.parse_args()

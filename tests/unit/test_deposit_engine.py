@@ -116,3 +116,19 @@ def test_second_deposit_elsewhere_creates_new_alert(zones, rules):
     sim.run(one, 80)
     sim.run(two, 80)
     assert len(sim.confirmed) == 2
+
+
+def test_no_decision_while_unloading_vehicle_stays(zones, rules):
+    """Cas réel : la personne qui décharge n'est pas vue en continu (cachée par le véhicule)."""
+    bg = background()
+    car_box = (300, 170, 560, 330)
+    with_car = with_rect(bg, car_box, 25)
+    dirty_with_car = with_rect(with_car, OBJ, 230)
+    sim = Sim(zones, rules).run(bg, 10)
+    sim.run(with_car, 5, [car(car_box)])
+    sim.run(with_rect(dirty_with_car, PERSON_BOX, 40), 5, [car(car_box), person(PERSON_BOX)])
+    sim.run(dirty_with_car, 120, [car(car_box)])  # personne invisible, véhicule toujours là
+    assert sim.confirmed == []
+    assert sim.states[-1] == SceneState.OCCUPIED
+    sim.run(with_rect(bg, OBJ, 230), 80)  # le véhicule repart, l'objet reste
+    assert len(sim.confirmed) == 1

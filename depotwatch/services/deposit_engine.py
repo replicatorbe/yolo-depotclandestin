@@ -113,8 +113,17 @@ class DepositEngine:
             self.state = res.state = self._warm_up(gray, ts, bool(actors))
             return res
 
-        # 2. occupée
-        if persons or (self._last_person and (ts - self._last_person).total_seconds() < self.rules.calm_seconds):
+        # 2. occupée : personne visible ou vue récemment, ou véhicule venu avec une personne
+        #    encore présent (la personne qui décharge est souvent masquée par le véhicule)
+        since_person = (ts - self._last_person).total_seconds() if self._last_person else None
+        unloading = (
+            bool(vehicles)
+            and self.visit is not None
+            and self.visit.has_person
+            and since_person is not None
+            and since_person < self.rules.parked_vehicle_s
+        )
+        if persons or unloading or (since_person is not None and since_person < self.rules.calm_seconds):
             self.state = res.state = SceneState.OCCUPIED
             return res
 

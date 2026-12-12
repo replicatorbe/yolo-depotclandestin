@@ -55,6 +55,7 @@ cameras:
       global_change_ratio: 0.35 # au-delà : changement d'éclairage, pas une alerte
       calm_seconds: 8
       visit_gap_s: 15
+      parked_vehicle_s: 300     # véhicule venu avec quelqu'un : pas de décision tant qu'il reste
       candidate_timeout_s: 30
       clear_seconds: 60
       buffer_minutes: 15
