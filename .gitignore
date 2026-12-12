@@ -1,0 +1,32 @@
+# Spécifications et outillage de méthode : locaux, non publiés
+specs/
+.specify/
+.agent/
+
+# Configuration réelle et secrets
+config/config.yaml
+config/*.local.yaml
+.env
+*.env
+
+# Données (preuves, base, jeux d'images, modèles)
+data/
+datasets/
+runs/
+/models/
+*.pt
+*.onnx
+*_openvino_model/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Système
+.DS_Store

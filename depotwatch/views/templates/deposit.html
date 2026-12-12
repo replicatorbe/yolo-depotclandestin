@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}Dépôt #{{ d.id }} — DepotWatch{% endblock %}
+{% block content %}
+<div class="toolbar">
+  <h1>Dépôt #{{ d.id }} · {{ d.label | label_fr }}</h1>
+  <span class="pill status-{{ d.status.value }}">{{ d.status_label }}</span>
+</div>
+
+<div class="evidence">
+  {% for title, path in [("Avant", d.before_path), ("Après", d.after_path), ("Passage", d.visit_path), ("Zone de l'objet", d.annotated_path)] %}
+  {% if path %}
+  <figure>
+    <a href="/evidence/{{ path }}" target="_blank"><img src="/evidence/{{ path }}" alt="{{ title }}"></a>
+    <figcaption>{{ title }}</figcaption>
+  </figure>
+  {% endif %}
+  {% endfor %}
+</div>
+
+{% if d.clip_path %}
+<h2>Séquence du passage</h2>
+<video controls preload="metadata" src="/evidence/{{ d.clip_path }}"></video>
+<p><a href="/evidence/{{ d.clip_path }}" download>Télécharger la séquence</a></p>
+{% endif %}
+
+<div class="columns">
+  <section>
+    <h2>Chronologie</h2>
+    <dl class="timeline">
+      <dt>Caméra</dt><dd>{{ camera_names.get(d.camera_id, d.camera_id) }}</dd>
+      {% if d.visit_start %}<dt>Arrivée</dt><dd>{{ d.visit_start | dt }}</dd>
+      <dt>Départ</dt><dd>{{ d.visit_end | dt }}</dd>{% endif %}
+      <dt>Apparition de l'objet</dt><dd>{{ d.appeared_at | dt }}</dd>
+      <dt>Confirmation</dt><dd>{{ d.confirmed_at | dt }}</dd>
+      {% if d.removed_at %}<dt>Enlèvement</dt><dd>{{ d.removed_at | dt }}</dd>{% endif %}
+      <dt>Objet estimé</dt><dd>{{ d.label | label_fr }}{% if d.label_confidence %} ({{ (d.label_confidence * 100) | round | int }} %){% endif %}</dd>
+      <dt>Surface</dt><dd>{{ (d.area_ratio * 100) | round(2) }} % de la zone</dd>
+    </dl>
+    {% if notifications %}
+    <h3>Notifications</h3>
+    <ul>{% for n in notifications %}<li>{{ n.channel }} — {{ n.sent_at[:19] | replace('T', ' ') }} — {{ 'envoyée' if n.ok else 'échec : ' ~ n.error }}</li>{% endfor %}</ul>
+    {% endif %}
+  </section>
+
+  <section>
+    <h2>Qualifier l'alerte</h2>
+    <form method="post" action="/deposits/{{ d.id }}/status" class="qualify">
+      <textarea name="note" rows="3" placeholder="Remarque (facultatif)">{{ d.note or '' }}</textarea>
+      <div class="buttons">
+        <button name="status" value="true_positive" class="btn ok">Vrai dépôt</button>
+        <button name="status" value="false_positive" class="btn ko">Fausse alerte</button>
+        <button name="status" value="removed" class="btn">Enlevé</button>
+      </div>
+      <small>« Fausse alerte » et « Enlevé » intègrent la zone à l'image de référence de la caméra.</small>
+    </form>
+  </section>
+</div>
+{% endblock %}

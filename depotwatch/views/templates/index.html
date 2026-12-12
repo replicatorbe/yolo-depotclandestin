@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="cameras">
+  {% for c in cameras %}
+  <a class="camera-card {{ 'online' if c.online else 'offline' }}" href="/cameras/{{ c.camera_id }}">
+    <strong>{{ c.name }}</strong>
+    <span class="pill state-{{ c.scene_state }}">{{ c.scene_state_label }}</span>
+    <small>{{ c.candidates }} objet(s) en observation · {{ c.active_deposits }} dépôt(s) présent(s)</small>
+    {% if c.last_error %}<small class="error">{{ c.last_error }}</small>{% endif %}
+  </a>
+  {% endfor %}
+</section>
+
+<section>
+  <div class="toolbar">
+    <h1>Alertes</h1>
+    <form method="get" class="filters">
+      <select name="status" onchange="this.form.submit()">
+        <option value="">Tous les statuts</option>
+        {% for key, lbl in status_labels.items() %}
+        <option value="{{ key.value }}" {{ 'selected' if f_status == key.value }}>{{ lbl }}</option>
+        {% endfor %}
+      </select>
+      <select name="camera" onchange="this.form.submit()">
+        <option value="">Toutes les caméras</option>
+        {% for cid, cname in camera_names.items() %}
+        <option value="{{ cid }}" {{ 'selected' if f_camera == cid }}>{{ cname }}</option>
+        {% endfor %}
+      </select>
+    </form>
+  </div>
+
+  {% if not deposits %}
+  <p class="empty">Aucune alerte pour l'instant.</p>
+  {% else %}
+  <div class="grid">
+    {% for d in deposits %}
+    <a class="card" href="/deposits/{{ d.id }}">
+      {% if d.annotated_path %}<img src="/evidence/{{ d.annotated_path }}" alt="dépôt {{ d.id }}" loading="lazy">{% endif %}
+      <div class="card-body">
+        <span class="pill status-{{ d.status.value }}">{{ d.status_label }}</span>
+        <strong>#{{ d.id }} · {{ d.label | label_fr }}</strong>
+        <small>{{ camera_names.get(d.camera_id, d.camera_id) }} · apparu le {{ d.appeared_at | dt }}</small>
+      </div>
+    </a>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

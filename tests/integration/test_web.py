@@ -1,0 +1,117 @@
+from datetime import datetime
+
+import pytest
+from fastapi.testclient import TestClient
+
+from depotwatch.config import AppConfig, CameraConfig, WebConfig, ZoneConfig
+from depotwatch.controllers.web_controller import create_app
+from depotwatch.models.domain import Deposit, DepositStatus
+from depotwatch.models.repository import DepositRepository
+
+NOW = datetime(2026, 1, 1, 22, 0).astimezone()
+
+
+class FakeCamera:
+    def __init__(self):
+        self.discarded = []
+
+    def request_discard(self, dep_id):
+        self.discarded.append(dep_id)
+
+    latest_jpeg = b"\xff\xd8fakejpeg"
+
+    def status(self):
+        from depotwatch.controllers.camera_controller import CameraStatus
+
+        return CameraStatus("cam1", "Test", True, "calm", "calme", None, 12, 0, 1, None)
+
+
+def make_cfg(tmp_path, **web) -> AppConfig:
+    return AppConfig(
+        data_dir=tmp_path,
+        web=WebConfig(**web),
+        cameras=[
+            CameraConfig(
+                id="cam1",
+                name="Test",
+                url="rtsp://x",
+                zones=[ZoneConfig(kind="watch", points=[(0, 0), (1, 0), (1, 1)])],
+            )
+        ],
+    )
+
+
+@pytest.fixture
+def env(tmp_path):
+    cfg = make_cfg(tmp_path)
+    repo = DepositRepository(cfg.db_path)
+    (cfg.evidence_dir / "cam1").mkdir(parents=True)
+    (cfg.evidence_dir / "cam1" / "apres.jpg").write_bytes(b"jpg")
+    dep = repo.add(
+        Deposit(
+            "cam1",
+            DepositStatus.CONFIRMED,
+            NOW,
+            NOW,
+            [0.1, 0.2, 0.3, 0.4],
+            0.01,
+            NOW,
+            after_path="cam1/apres.jpg",
+            annotated_path="cam1/apres.jpg",
+            label="suitcase",
+        )
+    )
+    cam = FakeCamera()
+    client = TestClient(create_app(cfg, repo, {"cam1": cam}))
+    return client, repo, dep, cam
+
+
+def test_index_lists_deposits(env):
+    client, _, dep, _ = env
+    r = client.get("/")
+    assert r.status_code == 200
+    assert f"#{dep.id}" in r.text and "valise" in r.text
+
+
+def test_deposit_page_and_qualification(env):
+    client, repo, dep, cam = env
+    assert client.get(f"/deposits/{dep.id}").status_code == 200
+    r = client.post(
+        f"/deposits/{dep.id}/status", data={"status": "false_positive", "note": "ombre"}, follow_redirects=False
+    )
+    assert r.status_code == 303
+    updated = repo.get(dep.id)
+    assert updated.status == DepositStatus.FALSE_POSITIVE and updated.note == "ombre"
+    assert cam.discarded == [dep.id]
+
+
+def test_api_status_validation(env):
+    client, _, dep, _ = env
+    assert client.post(f"/api/deposits/{dep.id}/status", json={"status": "nimporte"}).status_code == 400
+    assert client.post("/api/deposits/999/status", json={"status": "removed"}).status_code == 404
+    r = client.post(f"/api/deposits/{dep.id}/status", json={"status": "removed"})
+    assert r.status_code == 200 and r.json()["removed_at"]
+
+
+def test_evidence_is_confined(env):
+    client, *_ = env
+    assert client.get("/evidence/cam1/apres.jpg").status_code == 200
+    assert client.get("/evidence/../depotwatch.sqlite3").status_code == 404
+    assert client.get("/evidence/%2e%2e/depotwatch.sqlite3").status_code == 404
+
+
+def test_camera_pages(env):
+    client, *_ = env
+    assert client.get("/cameras/cam1").status_code == 200
+    assert client.get("/cameras/cam1/live.jpg").headers["content-type"] == "image/jpeg"
+    assert client.get("/cameras/nope").status_code == 404
+    assert client.get("/api/health").json()["cameras"][0]["camera_id"] == "cam1"
+
+
+def test_exposed_web_requires_password(tmp_path):
+    with pytest.raises(ValueError):
+        make_cfg(tmp_path, host="0.0.0.0")
+    cfg = make_cfg(tmp_path, host="0.0.0.0", username="agent", password="secret")
+    client = TestClient(create_app(cfg, DepositRepository(cfg.db_path), {}))
+    assert client.get("/").status_code == 401
+    assert client.get("/", auth=("agent", "secret")).status_code == 200

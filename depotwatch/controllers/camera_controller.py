@@ -1,0 +1,263 @@
+"""Contrôleur d'une caméra : lit les images, appelle les services, persiste les dépôts."""
+
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+import cv2
+import numpy as np
+
+from depotwatch.config import CameraConfig
+from depotwatch.models.domain import BBox, Deposit, DepositStatus, Detection
+from depotwatch.models.repository import DepositRepository
+from depotwatch.services.deposit_engine import SCENE_STATE_LABELS, DepositEngine, SceneState
+from depotwatch.services.detector import Detector, label_fr
+from depotwatch.services.evidence import EvidenceStore
+from depotwatch.services.frame_buffer import FrameBuffer
+from depotwatch.services.notifier import Notifier
+from depotwatch.services.scene_monitor import SceneMonitor
+from depotwatch.services.video_source import Frame, redact_url
+from depotwatch.views.renderer import render_deposit, render_live
+
+log = logging.getLogger(__name__)
+
+LIVE_MAX_WIDTH = 1280
+
+
+@dataclass(slots=True)
+class CameraStatus:
+    camera_id: str
+    name: str
+    online: bool
+    scene_state: str
+    scene_state_label: str
+    last_frame_at: str | None
+    processing_ms: int
+    candidates: int
+    active_deposits: int
+    last_error: str | None
+
+    def to_dict(self) -> dict:
+        return {k: getattr(self, k) for k in self.__slots__}
+
+
+class CameraController:
+    def __init__(
+        self,
+        cfg: CameraConfig,
+        source,
+        detector: Detector,
+        repo: DepositRepository,
+        store: EvidenceStore,
+        notifier: Notifier | None = None,
+    ):
+        self.cfg = cfg
+        self.source = source
+        self.detector = detector
+        self.repo = repo
+        self.store = store
+        self.notifier = notifier
+        self.rules = cfg.rules
+        self.buffer = FrameBuffer(self.rules.buffer_minutes, self.rules.buffer_fps)
+        self.monitor: SceneMonitor | None = None
+        self.engine: DepositEngine | None = None
+        self.state = SceneState.OFFLINE
+        self.last_frame_at: datetime | None = None
+        self._latest_jpeg: bytes | None = None
+        self._latest_lock = threading.Lock()
+        self._commands: queue.Queue[tuple[str, int]] = queue.Queue()
+        self._last_gray: np.ndarray | None = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._fps_samples: list[float] = []
+        self.events: list[tuple[str, int]] = []  # (« confirmed » | « removed », id) — utile au rejeu
+
+    # -- cycle de vie ---------------------------------------------------------
+    def start(self) -> None:
+        self.source.start()
+        self._thread = threading.Thread(target=self.run, name=f"camera-{self.cfg.id}", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self.source.stop()
+        if self._thread:
+            self._thread.join(timeout=10)
+
+    def run(self) -> None:
+        log.info("caméra %s (%s) : démarrage sur %s", self.cfg.id, self.cfg.name, redact_url(self.cfg.url))
+        for frame in self.source.frames(self.cfg.analysis_fps):
+            if self._stop.is_set():
+                break
+            if frame is None:
+                self.state = SceneState.OFFLINE
+                continue
+            try:
+                self.process(frame)
+            except Exception:  # noqa: BLE001 — une image en erreur ne doit pas arrêter la caméra
+                log.exception("caméra %s : erreur de traitement", self.cfg.id)
+        log.info("caméra %s : arrêt", self.cfg.id)
+
+    # -- commandes depuis l'interface ----------------------------------------
+    def request_discard(self, deposit_id: int) -> None:
+        """Fausse alerte / enlèvement manuel : la région rejoint la référence de scène."""
+        self._commands.put(("discard", deposit_id))
+
+    def _apply_commands(self) -> None:
+        while True:
+            try:
+                cmd, dep_id = self._commands.get_nowait()
+            except queue.Empty:
+                return
+            if cmd == "discard" and self.engine:
+                self.engine.discard_active(dep_id, self._last_gray)
+
+    # -- traitement -----------------------------------------------------------
+    def _ensure_engine(self, frame: np.ndarray) -> None:
+        if self.monitor is not None:
+            return
+        h, w = frame.shape[:2]
+        self.monitor = SceneMonitor(self.cfg.zones, self.rules, w, h)
+        self.engine = DepositEngine(self.monitor, self.rules)
+        aw, ah = self.monitor.size
+        for dep in self.repo.active_for_camera(self.cfg.id):
+            if dep.id is not None:
+                self.engine.add_active(dep.id, BBox.from_normalized(dep.bbox, aw, ah))
+        log.info(
+            "caméra %s : image %dx%d, analyse %dx%d, %d dépôt(s) actif(s) repris",
+            self.cfg.id,
+            w,
+            h,
+            aw,
+            ah,
+            len(self.engine.active),
+        )
+
+    def process(self, frame: Frame) -> None:
+        t0 = time.monotonic()
+        image, ts = frame.image, frame.ts
+        self._ensure_engine(image)
+        assert self.monitor and self.engine
+        self.last_frame_at = ts
+        self.buffer.push(image, ts)
+        self._apply_commands()
+
+        detections = self.detector.detect(image)
+        scaled = [Detection(d.label, d.confidence, self.monitor.to_analysis(d.bbox), d.kind) for d in detections]
+        gray = self.monitor.preprocess(image)
+        self._last_gray = gray
+        result = self.engine.step(gray, ts, scaled)
+        self.state = result.state
+
+        if result.rebaselined:
+            log.info("caméra %s : changement d'éclairage global, référence réapprise", self.cfg.id)
+        for ev in result.confirmed:
+            self._on_confirmed(ev, image, gray)
+        for dep_id in result.removed:
+            self._on_removed(dep_id, ts)
+
+        self._render(image, detections, ts)
+        self._fps_samples = (self._fps_samples + [time.monotonic() - t0])[-20:]
+
+    def _on_confirmed(self, ev, image: np.ndarray, gray: np.ndarray) -> None:
+        assert self.monitor and self.engine
+        cand, visit = ev.candidate, ev.visit
+        box_f = self.monitor.to_frame(cand.bbox)
+        label, conf = self.detector.classify_region(image, box_f)
+        appeared = visit.end if visit and visit.end <= cand.first_seen else cand.first_seen
+        folder = self.store.folder_for(self.cfg.id, appeared)
+
+        before_ts = (visit.start if visit else cand.first_seen) - timedelta(seconds=3 + self.rules.calm_seconds)
+        before = self.buffer.at_or_before(before_ts)
+        clip_start = (visit.start if visit else cand.first_seen) - timedelta(seconds=20)
+        clip = self.buffer.range(clip_start, cand.first_seen + timedelta(seconds=20))
+        visit_frame = self.buffer.at_or_before(visit.best_frame_ts) if visit and visit.best_frame_ts else None
+
+        caption = f"{label_fr(label)} - apparu {appeared:%H:%M:%S}"
+        h, w = image.shape[:2]
+        dep = Deposit(
+            camera_id=self.cfg.id,
+            status=DepositStatus.CONFIRMED,
+            appeared_at=appeared,
+            confirmed_at=ev.ts,
+            bbox=box_f.to_normalized(w, h),
+            area_ratio=round(ev.area_ratio, 5),
+            updated_at=ev.ts,
+            visit_start=visit.start if visit else None,
+            visit_end=visit.end if visit else None,
+            label=label,
+            label_confidence=round(conf, 3) if conf is not None else None,
+            before_path=self.store.save_jpeg_bytes(folder, "avant.jpg", before[1]) if before else None,
+            after_path=self.store.save_jpeg(folder, "apres.jpg", image),
+            annotated_path=self.store.save_jpeg(
+                folder, "annotee.jpg", render_deposit(image, self.cfg.zones, box_f, caption)
+            ),
+            visit_path=self.store.save_jpeg_bytes(folder, "passage.jpg", visit_frame[1]) if visit_frame else None,
+            clip_path=self.store.save_clip(folder, clip, self.rules.buffer_fps),
+        )
+        self.repo.add(dep)
+        assert dep.id is not None
+        self.engine.add_active(dep.id, cand.bbox, gray)
+        self.events.append(("confirmed", dep.id))
+        log.warning(
+            "caméra %s : DÉPÔT confirmé #%d (%s, apparu %s)",
+            self.cfg.id,
+            dep.id,
+            label_fr(label),
+            appeared.strftime("%H:%M:%S"),
+        )
+        if self.notifier:
+            self.notifier.notify_async(dep, self.cfg.name)
+
+    def _on_removed(self, dep_id: int, ts: datetime) -> None:
+        dep = self.repo.get(dep_id)
+        if dep is None or not dep.is_active:
+            return
+        dep.status, dep.removed_at, dep.updated_at = DepositStatus.REMOVED, ts, ts
+        self.repo.update(dep)
+        self.events.append(("removed", dep_id))
+        log.info("caméra %s : dépôt #%d enlevé", self.cfg.id, dep_id)
+
+    def _render(self, image: np.ndarray, detections: list[Detection], ts: datetime) -> None:
+        assert self.monitor and self.engine
+        cands = [
+            (self.monitor.to_frame(c.bbox), f"objet ? {int(c.age(ts))}s/{int(self.rules.static_seconds)}s")
+            for c in self.engine.candidates
+        ]
+        deposits = [self.monitor.to_frame(a.bbox) for a in self.engine.active.values()]
+        status = f"{self.cfg.name} - {SCENE_STATE_LABELS[self.state]} - {ts:%d/%m/%Y %H:%M:%S}"
+        img = render_live(image, self.cfg.zones, detections, cands, deposits, status)
+        h, w = img.shape[:2]
+        if w > LIVE_MAX_WIDTH:
+            img = cv2.resize(img, (LIVE_MAX_WIDTH, int(h * LIVE_MAX_WIDTH / w)))
+        ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 75])
+        if ok:
+            with self._latest_lock:
+                self._latest_jpeg = buf.tobytes()
+
+    # -- lecture pour l'interface --------------------------------------------
+    @property
+    def latest_jpeg(self) -> bytes | None:
+        with self._latest_lock:
+            return self._latest_jpeg
+
+    def status(self) -> CameraStatus:
+        online = bool(getattr(self.source, "online", False)) and self.state != SceneState.OFFLINE
+        avg = sum(self._fps_samples) / len(self._fps_samples) if self._fps_samples else 0.0
+        return CameraStatus(
+            camera_id=self.cfg.id,
+            name=self.cfg.name,
+            online=online,
+            scene_state=self.state.value,
+            scene_state_label=SCENE_STATE_LABELS[self.state],
+            last_frame_at=self.last_frame_at.isoformat() if self.last_frame_at else None,
+            processing_ms=round(avg * 1000),
+            candidates=len(self.engine.candidates) if self.engine else 0,
+            active_deposits=len(self.engine.active) if self.engine else 0,
+            last_error=getattr(self.source, "last_error", None),
+        )

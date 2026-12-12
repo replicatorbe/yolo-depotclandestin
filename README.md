@@ -1,0 +1,161 @@
+# DepotWatch
+
+Détection automatique des **dépôts clandestins** (sacs, cartons, encombrants, pneus…) laissés au
+pied d'une bulle à verre ou d'un point d'apport, à partir du flux vidéo de caméras de
+vidéosurveillance **existantes**. Conçu pour 1 à 3 caméras, sur processeur seul (sans carte graphique).
+
+Le système **lit** les flux RTSP : il ne modifie ni les caméras ni le VMS.
+
+## Principe
+
+Un dépôt n'est pas reconnu par sa forme (les objets sont trop variés) mais par son
+**comportement** : *quelque chose apparaît au sol, la personne repart, la chose reste*.
+
+1. **Référence de scène** : le système apprend l'image de la zone vide et l'adapte lentement
+   (éclairage, saisons).
+2. **Acteurs** : un modèle YOLO repère les personnes et les véhicules. Tant qu'une personne est
+   près de la zone, aucune décision n'est prise (on ne confond pas « je dépose mes bouteilles »
+   et « je laisse un sac »). Les véhicules à l'arrêt sont ignorés.
+3. **Objets en observation** : une fois la scène calme, toute région nouvelle dans la zone au
+   sol devient un candidat.
+4. **Confirmation** : un candidat présent au même endroit pendant `static_seconds` (5 min par
+   défaut) devient un **dépôt confirmé**. Un changement d'éclairage global (lampadaires, bascule
+   infrarouge) remet la référence à zéro sans alerte.
+5. **Preuves** : image avant le passage, image après, image du passage (personne/véhicule),
+   image annotée, séquence MP4 du passage. Le type d'objet est estimé si possible (« valise »,
+   « pneu »…).
+6. **Suivi** : quand l'objet disparaît, l'alerte passe automatiquement à « enlevé ».
+
+```
+RTSP ──► VideoSource ──► CameraController ──► Detector (YOLO) ─┐
+                              │                                ▼
+                              ├──► SceneMonitor ──► DepositEngine ──► Deposit (SQLite + preuves)
+                              │                                            │
+                              └──► renderer (image annotée)                ├──► Notifier (webhook / mail / TCP)
+                                                                           ▼
+                                                              Interface web (FastAPI + Jinja2)
+```
+
+## Architecture (MVC)
+
+| Couche | Dossier | Rôle |
+|---|---|---|
+| Modèles | `depotwatch/models/` | domaine (`BBox`, `Candidate`, `Deposit`…), géométrie des zones, persistance SQLite |
+| Vues | `depotwatch/views/` | gabarits HTML, CSS, outil de relevé de zones, rendu des images annotées |
+| Contrôleurs | `depotwatch/controllers/` | boucle par caméra (thread) et routes web |
+| Services | `depotwatch/services/` | lecture vidéo, détection, référence de scène, machine à états, preuves, notifications, purge |
+
+## Installation (développement, macOS ou Linux)
+
+Prérequis : Python ≥ 3.11 et [uv](https://docs.astral.sh/uv/).
+
+```bash
+uv venv --python 3.12 && uv pip install -e ".[dev]"
+cp config/config.example.yaml config/config.yaml   # ignoré par git
+cp config/.env.example config/.env                 # identifiants, ignoré par git
+uv run pytest
+```
+
+Le modèle `yolo26n.pt` est téléchargé automatiquement au premier lancement.
+
+## Utilisation
+
+```bash
+uv run depotwatch check-camera cam1     # teste le flux, enregistre une image dans data/
+uv run depotwatch run                   # analyse + interface sur http://127.0.0.1:8080
+uv run depotwatch replay cam1 video.mp4 # rejoue une vidéo (réglages, essais)
+```
+
+### Mise en service d'une caméra
+
+1. Ouvrir `http://127.0.0.1:8080/cameras/cam1`.
+2. Cliquer sur l'image pour tracer la **zone surveillée** : le sol autour de la bulle, là où les
+   objets sont abandonnés. Tracer ensuite les **zones exclues** : les bulles elles-mêmes, une
+   poubelle qui bouge, la chaussée.
+3. Copier les lignes produites dans `zones` de `config/config.yaml`, redémarrer.
+4. Faire un essai : poser un carton au pied de la bulle, s'éloigner, attendre `static_seconds`.
+
+### Réglages principaux (`rules`)
+
+| Paramètre | Défaut | Effet |
+|---|---|---|
+| `static_seconds` | 300 | durée de présence exigée avant alerte |
+| `min_area_ratio` | 0.004 | taille minimale d'un objet (part de la zone surveillée) |
+| `diff_threshold` | 28 | sensibilité : plus bas = détecte des objets moins contrastés, plus de fausses alertes |
+| `global_change_ratio` | 0.35 | au-delà de cette part de zone modifiée : changement d'éclairage |
+| `calm_seconds` | 8 | délai sans personne avant d'analyser la scène |
+| `clear_seconds` | 60 | absence de l'objet avant de le déclarer « enlevé » |
+
+## Interface web
+
+- **Alertes** : liste des dépôts (miniature, caméra, heure, statut), filtres.
+- **Dépôt** : avant / après / passage / zone, séquence vidéo, chronologie, qualification
+  *Vrai dépôt / Fausse alerte / Enlevé* (une fausse alerte est intégrée à la référence).
+- **Caméra** : image en direct annotée et outil de relevé de zones.
+- API JSON : `/api/health`, `/api/deposits`, `/api/deposits/{id}`, `POST /api/deposits/{id}/status`.
+
+Par défaut l'interface n'écoute que sur `127.0.0.1`. Pour l'ouvrir au réseau (`web.host: 0.0.0.0`),
+`web.username` et `web.password` sont obligatoires (authentification HTTP Basic). Placer un
+reverse proxy HTTPS devant si l'accès dépasse le réseau local.
+
+## Notifications (désactivées par défaut)
+
+- **Webhook** : POST JSON (`event`, `deposit_id`, `camera_id`, `appeared_at`, `url`, `text`…). Le champ
+  `text` est lisible tel quel par Teams, Mattermost ou Slack.
+- **Courriel** SMTP avec l'image « après » en pièce jointe.
+- **TCP** : chaîne texte envoyée à un VMS qui sait déclencher une alarme ou un signet sur
+  réception, comme les « generic events » de Milestone XProtect.
+
+## Modèle spécialisé « objets de dépôt » (optionnel)
+
+Le modèle COCO de base reconnaît déjà valises, sacs, chaises, canapés, lits, télévisions et
+frigos. Pour mieux qualifier les dépôts (sacs-poubelle, cartons, pneus, matelas, électroménager…) :
+
+```bash
+# FiftyOne dans un environnement éphémère : ses dépendances entrent en conflit avec l'interface web
+uvx --with fiftyone --with pyyaml python scripts/prepare_dataset.py --max-per-class 300   # Open Images V7
+ROBOFLOW_API_KEY=... uvx --with roboflow --with pyyaml python scripts/prepare_dataset.py --skip-open-images \
+    --roboflow project-elevate-aogxn/illegal-dumping-detection-2-jslqb/1   # optionnel
+python scripts/train.py --data datasets/depots/data.yaml --epochs 50
+```
+
+Puis `detector.object_model: models/depots.pt` dans la configuration.
+
+Sources publiques utilisables :
+
+| Jeu | Contenu | Licence |
+|---|---|---|
+| [Open Images V7](https://storage.googleapis.com/openimages/web/index.html) | Tire, Plastic bag, Box, Couch, Bed, Chair, Table, Refrigerator, Washing machine, Television, Waste container… | annotations CC BY 4.0, images CC BY 2.0 |
+| [Illegal Dumping Detection 2](https://universe.roboflow.com/project-elevate-aogxn/illegal-dumping-detection-2-jslqb) (Roboflow) | cardboard, garbage bag, mattress… | voir la page du jeu |
+| [Illegal Dumping w/o People](https://universe.roboflow.com/project-lvpj5/illegal-dumping-w-o-people-0k00a) (Roboflow) | Box, Chair, Plastic bag, Luggage and bags, Shopping trolley… | CC BY 4.0 |
+| [env-tech-enforcement](https://github.com/Yuki416/env-tech-enforcement) | vidéos CCTV routières (car, person, litter, garbage) | voir le dépôt, utile pour valider |
+
+Les jeux de données et modèles entraînés restent en local (`datasets/`, `models/`, `runs/` sont ignorés par git).
+
+## Déploiement Debian 12/13
+
+```bash
+sudo deploy/debian/install.sh
+sudoedit /etc/depotwatch/config.yaml /etc/depotwatch/.env
+sudo -u depotwatch /opt/depotwatch/.venv/bin/depotwatch -c /etc/depotwatch/config.yaml check-camera cam1
+sudo systemctl enable --now depotwatch
+journalctl -u depotwatch -f
+```
+
+Ressources indicatives : 2 à 4 cœurs, 2 Go de RAM pour 3 caméras à 2 images/s (~50 ms par image et
+par caméra sur un processeur récent). Sur un serveur Intel, l'export OpenVINO
+(`scripts/train.py --export openvino`) accélère encore l'inférence.
+
+## Vie privée
+
+Les images de l'espace public sont des données personnelles.
+- Seules les preuves des dépôts confirmés sont conservées, puis purgées après `retention_days`
+  (30 jours par défaut). Le flux continu n'est jamais archivé par DepotWatch.
+- Aucune configuration réelle, aucun identifiant et aucune image ne doivent être versionnés
+  (`config/config.yaml`, `config/.env` et `data/` sont ignorés par git).
+- L'exploitant reste responsable du cadre légal : déclaration des caméras, finalité, registre
+  des traitements, information du public, avis du délégué à la protection des données.
+
+## Licence
+
+[AGPL-3.0](LICENSE), compatible avec la licence de la bibliothèque de détection utilisée (Ultralytics).

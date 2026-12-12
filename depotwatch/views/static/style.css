@@ -1,0 +1,60 @@
+:root {
+  --bg: #f5f6f8; --fg: #1d2330; --muted: #667085; --card: #fff; --line: #e3e6ec;
+  --accent: #1f6feb; --ok: #1a7f37; --ko: #b42318; --warn: #b54708;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--fg); }
+a { color: var(--accent); text-decoration: none; }
+.topbar { display: flex; gap: 24px; align-items: center; padding: 12px 24px; background: #111827; }
+.topbar a { color: #e5e7eb; }
+.topbar .brand { font-weight: 700; color: #fff; }
+.topbar nav { display: flex; gap: 16px; flex-wrap: wrap; }
+main { max-width: 1280px; margin: 0 auto; padding: 24px; }
+h1 { font-size: 22px; margin: 0; }
+h2 { font-size: 17px; margin: 24px 0 8px; }
+.toolbar { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+.filters { margin-left: auto; display: flex; gap: 8px; }
+select, textarea { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+.cameras { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; margin-bottom: 28px; }
+.camera-card { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--ok); border-radius: 8px; color: var(--fg); }
+.camera-card.offline { border-left-color: var(--ko); }
+small { color: var(--muted); }
+.error { color: var(--ko); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; color: var(--fg); }
+.card img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; background: #ddd; }
+.card-body { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; }
+.pill { display: inline-block; width: fit-content; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #eef2f6; color: var(--muted); }
+.status-confirmed { background: #fef0c7; color: var(--warn); }
+.status-true_positive { background: #fee4e2; color: var(--ko); }
+.status-false_positive { background: #eef2f6; color: var(--muted); }
+.status-removed { background: #dcfae6; color: var(--ok); }
+.state-calm { background: #dcfae6; color: var(--ok); }
+.state-occupied { background: #e0eaff; color: var(--accent); }
+.state-warming_up { background: #fef0c7; color: var(--warn); }
+.state-offline { background: #fee4e2; color: var(--ko); }
+.empty { color: var(--muted); padding: 40px; text-align: center; background: var(--card); border: 1px dashed var(--line); border-radius: 8px; }
+.evidence { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+.evidence figure { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.evidence img { width: 100%; display: block; }
+.evidence figcaption { padding: 6px 10px; font-weight: 600; }
+video { width: 100%; max-width: 960px; border-radius: 8px; background: #000; }
+.columns { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+@media (max-width: 800px) { .columns { grid-template-columns: 1fr; } }
+.timeline { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; }
+.timeline dt { color: var(--muted); }
+.timeline dd { margin: 0; }
+.qualify { display: flex; flex-direction: column; gap: 8px; }
+.buttons { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.btn { font: inherit; padding: 7px 14px; border-radius: 6px; border: 1px solid var(--line); background: #fff; cursor: pointer; }
+.btn.ok { background: var(--ko); color: #fff; border-color: var(--ko); }
+.btn.ko { background: #fff; color: var(--fg); }
+.live-wrap { position: relative; display: inline-block; max-width: 100%; }
+.live-wrap img { display: block; max-width: 100%; border-radius: 8px; }
+#overlay { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; }
+#overlay polygon { stroke-width: 0.003; }
+#overlay polygon.drawing.watch { fill: rgba(31, 111, 235, .25); stroke: #1f6feb; }
+#overlay polygon.drawing.exclude { fill: rgba(180, 35, 24, .25); stroke: #b42318; }
+#overlay polygon.current { fill: none; stroke: rgba(255, 255, 255, .5); stroke-dasharray: .01; }
+#overlay circle { fill: #fff; stroke: #1f6feb; stroke-width: .002; }
+pre { background: #111827; color: #e5e7eb; padding: 10px 12px; border-radius: 6px; overflow-x: auto; }

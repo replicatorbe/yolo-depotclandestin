@@ -1,0 +1,143 @@
+"""Routes web (HTML + JSON). Les vues sont les gabarits Jinja2 de `depotwatch/views`."""
+
+from __future__ import annotations
+
+import secrets
+from datetime import datetime
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, Form, HTTPException, Request
+from fastapi.responses import FileResponse, RedirectResponse, Response
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel
+
+from depotwatch.config import AppConfig
+from depotwatch.models.domain import STATUS_LABELS, Deposit, DepositStatus
+from depotwatch.models.repository import DepositRepository
+from depotwatch.services.detector import label_fr
+
+VIEWS = Path(__file__).resolve().parent.parent / "views"
+EDITABLE_STATUSES = {DepositStatus.TRUE_POSITIVE, DepositStatus.FALSE_POSITIVE, DepositStatus.REMOVED}
+
+
+class StatusUpdate(BaseModel):
+    status: str
+    note: str | None = None
+
+
+def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict) -> FastAPI:
+    """`cameras` : identifiant → CameraController (ou objet compatible)."""
+    app = FastAPI(title="DepotWatch", docs_url=None, redoc_url=None)
+    templates = Jinja2Templates(directory=str(VIEWS / "templates"))
+    templates.env.filters["label_fr"] = label_fr
+    templates.env.filters["dt"] = lambda d, fmt="%d/%m/%Y %H:%M:%S": d.strftime(fmt) if d else "—"
+    evidence_root = cfg.evidence_dir.resolve()
+    security = HTTPBasic(auto_error=False)
+
+    def auth(credentials: HTTPBasicCredentials | None = Depends(security)) -> None:
+        if cfg.web.is_local and not cfg.web.password:
+            return
+        ok = (
+            credentials is not None
+            and secrets.compare_digest(credentials.username.encode(), (cfg.web.username or "").encode())
+            and secrets.compare_digest(credentials.password.encode(), (cfg.web.password or "").encode())
+        )
+        if not ok:
+            raise HTTPException(401, "authentification requise", headers={"WWW-Authenticate": "Basic"})
+
+    app.mount("/static", StaticFiles(directory=str(VIEWS / "static")), name="static")
+    camera_names = {c.id: c.name for c in cfg.cameras}
+
+    def ctx(request: Request, **kw) -> dict:
+        return {"request": request, "camera_names": camera_names, "status_labels": STATUS_LABELS, **kw}
+
+    def get_deposit(deposit_id: int) -> Deposit:
+        dep = repo.get(deposit_id)
+        if dep is None:
+            raise HTTPException(404, "dépôt inconnu")
+        return dep
+
+    def apply_status(dep: Deposit, status: str, note: str | None) -> Deposit:
+        try:
+            new = DepositStatus(status)
+        except ValueError as exc:
+            raise HTTPException(400, f"statut invalide : {status}") from exc
+        if new not in EDITABLE_STATUSES:
+            raise HTTPException(400, f"statut non modifiable : {status}")
+        now = datetime.now().astimezone()
+        dep.status, dep.updated_at = new, now
+        if note is not None:
+            dep.note = note.strip() or None
+        if new == DepositStatus.REMOVED and dep.removed_at is None:
+            dep.removed_at = now
+        repo.update(dep)
+        if new in (DepositStatus.FALSE_POSITIVE, DepositStatus.REMOVED):
+            cam = cameras.get(dep.camera_id)
+            if cam is not None and dep.id is not None:
+                cam.request_discard(dep.id)
+        return dep
+
+    # -- pages ----------------------------------------------------------------
+    @app.get("/", dependencies=[Depends(auth)])
+    def index(request: Request, status: str | None = None, camera: str | None = None):
+        deposits = repo.list(limit=200, status=status or None, camera_id=camera or None)
+        statuses = [c.status() for c in cameras.values()]
+        return templates.TemplateResponse(
+            request, "index.html", ctx(request, deposits=deposits, cameras=statuses, f_status=status, f_camera=camera)
+        )
+
+    @app.get("/deposits/{deposit_id}", dependencies=[Depends(auth)])
+    def deposit_page(request: Request, deposit_id: int):
+        dep = get_deposit(deposit_id)
+        return templates.TemplateResponse(
+            request, "deposit.html", ctx(request, d=dep, notifications=repo.notifications(deposit_id))
+        )
+
+    @app.post("/deposits/{deposit_id}/status", dependencies=[Depends(auth)])
+    def deposit_status_form(deposit_id: int, status: str = Form(...), note: str | None = Form(None)):
+        apply_status(get_deposit(deposit_id), status, note)
+        return RedirectResponse(f"/deposits/{deposit_id}", status_code=303)
+
+    @app.get("/cameras/{camera_id}", dependencies=[Depends(auth)])
+    def camera_page(request: Request, camera_id: str):
+        cam = cameras.get(camera_id)
+        if cam is None:
+            raise HTTPException(404, "caméra inconnue")
+        zones = [z.model_dump() for z in cfg.camera(camera_id).zones]
+        return templates.TemplateResponse(request, "camera.html", ctx(request, cam=cam.status(), zones=zones))
+
+    @app.get("/cameras/{camera_id}/live.jpg", dependencies=[Depends(auth)])
+    def camera_live(camera_id: str):
+        cam = cameras.get(camera_id)
+        data = cam.latest_jpeg if cam else None
+        if not data:
+            raise HTTPException(404, "aucune image")
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    @app.get("/evidence/{path:path}", dependencies=[Depends(auth)])
+    def evidence(path: str):
+        target = (evidence_root / path).resolve()
+        if evidence_root not in target.parents or not target.is_file():
+            raise HTTPException(404, "fichier introuvable")
+        return FileResponse(target)
+
+    # -- JSON -----------------------------------------------------------------
+    @app.get("/api/health", dependencies=[Depends(auth)])
+    def health():
+        return {"status": "ok", "cameras": [c.status().to_dict() for c in cameras.values()]}
+
+    @app.get("/api/deposits", dependencies=[Depends(auth)])
+    def api_deposits(limit: int = 50, status: str | None = None, camera: str | None = None):
+        return [d.to_dict() for d in repo.list(limit=min(limit, 500), status=status, camera_id=camera)]
+
+    @app.get("/api/deposits/{deposit_id}", dependencies=[Depends(auth)])
+    def api_deposit(deposit_id: int):
+        return get_deposit(deposit_id).to_dict()
+
+    @app.post("/api/deposits/{deposit_id}/status", dependencies=[Depends(auth)])
+    def api_deposit_status(deposit_id: int, body: StatusUpdate):
+        return apply_status(get_deposit(deposit_id), body.status, body.note).to_dict()
+
+    return app

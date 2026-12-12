@@ -1,0 +1,189 @@
+"""Chargement et validation de la configuration (YAML + variables d'environnement)."""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+_ENV_PATTERN = re.compile(r"\$\{([A-Z0-9_]+)\}")
+
+
+class ZoneConfig(BaseModel):
+    kind: Literal["watch", "exclude"]
+    points: list[tuple[float, float]] = Field(min_length=3)
+
+    @field_validator("points")
+    @classmethod
+    def _normalized(cls, pts: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        for x, y in pts:
+            if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+                raise ValueError(f"point ({x}, {y}) hors de l'intervalle normalisé 0-1")
+        return pts
+
+
+class RulesConfig(BaseModel):
+    """Paramètres de décision « dépôt » (voir README pour leur réglage)."""
+
+    static_seconds: float = Field(300, gt=0, description="persistance exigée avant confirmation")
+    min_area_ratio: float = Field(0.004, gt=0, lt=1, description="surface minimale / surface de la zone")
+    diff_threshold: int = Field(28, ge=1, le=255, description="seuil de différence de niveau de gris")
+    global_change_ratio: float = Field(0.35, gt=0, le=1, description="au-delà : changement d'éclairage")
+    calm_seconds: float = Field(8, ge=0, description="délai sans personne avant analyse statique")
+    visit_gap_s: float = Field(15, ge=0, description="délai sans acteur pour clore un passage")
+    candidate_timeout_s: float = Field(30, gt=0, description="absence tolérée d'un candidat")
+    clear_seconds: float = Field(60, gt=0, description="absence d'un dépôt avant « enlevé »")
+    min_presence_ratio: float = Field(0.7, gt=0, le=1)
+    background_alpha: float = Field(0.02, gt=0, lt=1, description="vitesse d'adaptation de la référence")
+    warmup_seconds: float = Field(5, ge=0, description="durée d'apprentissage initiale de la référence")
+    actor_margin_ratio: float = Field(0.15, ge=0, le=1, description="élargissement de la zone pour les acteurs")
+    buffer_minutes: float = Field(15, gt=0, le=120)
+    buffer_fps: float = Field(1, gt=0, le=5)
+    analysis_width: int = Field(960, ge=320, le=3840)
+
+
+class CameraConfig(BaseModel):
+    id: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
+    name: str
+    url: str
+    analysis_fps: float = Field(2, ge=0.2, le=10)
+    zones: list[ZoneConfig]
+    rules: RulesConfig = RulesConfig()
+
+    @model_validator(mode="after")
+    def _has_watch_zone(self) -> CameraConfig:
+        if not any(z.kind == "watch" for z in self.zones):
+            raise ValueError(f"caméra {self.id} : au moins une zone 'watch' est requise")
+        return self
+
+
+class DetectorConfig(BaseModel):
+    model: str = "yolo26n.pt"
+    device: str = "cpu"
+    confidence: float = Field(0.35, gt=0, lt=1)
+    imgsz: int = 640
+    object_model: str | None = None
+
+
+class WebConfig(BaseModel):
+    host: str = "127.0.0.1"
+    port: int = 8080
+    username: str | None = None
+    password: str | None = None
+    public_url: str | None = None
+
+    @property
+    def is_local(self) -> bool:
+        return self.host in ("127.0.0.1", "localhost", "::1")
+
+    @model_validator(mode="after")
+    def _auth_when_exposed(self) -> WebConfig:
+        if not self.is_local and not (self.username and self.password):
+            raise ValueError("web.username et web.password sont obligatoires si web.host n'est pas local")
+        return self
+
+
+class WebhookConfig(BaseModel):
+    enabled: bool = False
+    url: str | None = None
+
+
+class EmailConfig(BaseModel):
+    enabled: bool = False
+    host: str | None = None
+    port: int = 587
+    starttls: bool = True
+    username: str | None = None
+    password: str | None = None
+    sender: str | None = None
+    recipients: list[str] = []
+
+
+class TcpConfig(BaseModel):
+    enabled: bool = False
+    host: str | None = None
+    port: int = 1234
+    message: str = "DEPOT_{camera_id}"
+
+
+class NotificationsConfig(BaseModel):
+    webhook: WebhookConfig = WebhookConfig()
+    email: EmailConfig = EmailConfig()
+    tcp: TcpConfig = TcpConfig()
+
+
+class AppConfig(BaseModel):
+    data_dir: Path = Path("./data")
+    timezone: str = "Europe/Brussels"
+    retention_days: int = Field(30, ge=1)
+    detector: DetectorConfig = DetectorConfig()
+    web: WebConfig = WebConfig()
+    notifications: NotificationsConfig = NotificationsConfig()
+    cameras: list[CameraConfig] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _unique_ids(self) -> AppConfig:
+        ids = [c.id for c in self.cameras]
+        if len(ids) != len(set(ids)):
+            raise ValueError("identifiants de caméras en double")
+        return self
+
+    def camera(self, camera_id: str) -> CameraConfig:
+        for cam in self.cameras:
+            if cam.id == camera_id:
+                return cam
+        raise KeyError(camera_id)
+
+    @property
+    def evidence_dir(self) -> Path:
+        return self.data_dir / "evidence"
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "depotwatch.sqlite3"
+
+
+def _expand_env(value: object) -> object:
+    if isinstance(value, str):
+
+        def repl(m: re.Match[str]) -> str:
+            name = m.group(1)
+            if name not in os.environ:
+                raise ValueError(f"variable d'environnement manquante : {name}")
+            return os.environ[name]
+
+        return _ENV_PATTERN.sub(repl, value)
+    if isinstance(value, dict):
+        return {k: _expand_env(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_expand_env(v) for v in value]
+    return value
+
+
+def load_env_file(path: Path) -> None:
+    """Charge un fichier KEY=VALUE (sans écraser l'environnement existant)."""
+    if not path.is_file():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, val = line.partition("=")
+        os.environ.setdefault(key.strip(), val.strip().strip('"').strip("'"))
+
+
+def load_config(path: str | Path | None = None) -> AppConfig:
+    cfg_path = Path(path or os.environ.get("DEPOTWATCH_CONFIG", "config/config.yaml"))
+    if not cfg_path.is_file():
+        raise FileNotFoundError(f"configuration introuvable : {cfg_path} (copier config/config.example.yaml)")
+    load_env_file(cfg_path.parent / ".env")
+    raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+    cfg = AppConfig.model_validate(_expand_env(raw))
+    # Un chemin relatif s'entend depuis le répertoire de lancement (racine du projet en dev,
+    # chemin absolu conseillé en production).
+    cfg.data_dir = cfg.data_dir.resolve()
+    return cfg

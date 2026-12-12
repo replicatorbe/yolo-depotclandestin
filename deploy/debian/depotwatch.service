@@ -1,0 +1,26 @@
+[Unit]
+Description=DepotWatch - détection de dépôts clandestins
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=depotwatch
+Group=depotwatch
+WorkingDirectory=/var/lib/depotwatch
+Environment=DEPOTWATCH_CONFIG=/etc/depotwatch/config.yaml
+Environment=YOLO_CONFIG_DIR=/var/lib/depotwatch/.ultralytics
+ExecStart=/opt/depotwatch/.venv/bin/depotwatch run
+Restart=on-failure
+RestartSec=10
+
+# Durcissement
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/depotwatch
+ReadOnlyPaths=/etc/depotwatch
+
+[Install]
+WantedBy=multi-user.target

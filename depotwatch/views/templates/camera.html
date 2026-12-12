@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}{{ cam.name }} — DepotWatch{% endblock %}
+{% block content %}
+<div class="toolbar">
+  <h1>{{ cam.name }}</h1>
+  <span class="pill state-{{ cam.scene_state }}">{{ cam.scene_state_label }}</span>
+  <small>traitement : {{ cam.processing_ms }} ms/image</small>
+</div>
+
+<div class="live-wrap">
+  <img id="live" src="/cameras/{{ cam.camera_id }}/live.jpg" alt="image en direct">
+  <svg id="overlay" viewBox="0 0 1 1" preserveAspectRatio="none"></svg>
+</div>
+
+<section class="zone-tool">
+  <h2>Relevé de zone</h2>
+  <p>Cliquez sur l'image pour poser les sommets d'un polygone (sens horaire). Copiez ensuite la ligne
+     dans <code>zones</code> de la configuration de la caméra, puis redémarrez le service.</p>
+  <div class="buttons">
+    <label><input type="radio" name="kind" value="watch" checked> zone surveillée (sol autour de la bulle)</label>
+    <label><input type="radio" name="kind" value="exclude"> zone exclue (bulles, route…)</label>
+    <button id="undo" class="btn">Annuler le dernier point</button>
+    <button id="reset" class="btn">Effacer</button>
+    <label><input type="checkbox" id="pause"> figer l'image</label>
+  </div>
+  <pre id="yaml"></pre>
+  <h3>Zones actuelles</h3>
+  <pre>{% for z in zones %}- {kind: {{ z.kind }}, points: {{ z.points | map('list') | list | tojson }}}
+{% endfor %}</pre>
+</section>
+<script>window.CURRENT_ZONES = {{ zones | tojson }};</script>
+<script src="/static/zone-tool.js"></script>
+{% endblock %}

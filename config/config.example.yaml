@@ -1,0 +1,60 @@
+# Copier ce fichier en config/config.yaml (ignoré par git) et l'adapter.
+# Les valeurs ${NOM} sont lues dans l'environnement ou dans config/.env (ignoré par git).
+
+data_dir: ./data              # base SQLite + preuves (chemin absolu conseillé en production)
+timezone: Europe/Brussels
+retention_days: 30            # purge automatique des preuves
+
+detector:
+  model: yolo26n.pt           # téléchargé automatiquement au premier lancement
+  device: cpu                 # cpu | mps (Mac) | cuda:0
+  confidence: 0.35
+  imgsz: 640
+  object_model: null          # modèle spécialisé « déchets » (voir scripts/train.py)
+
+web:
+  host: 127.0.0.1             # 0.0.0.0 pour ouvrir au réseau (identifiants alors obligatoires)
+  port: 8080
+  username: null
+  password: null              # ex. ${DEPOTWATCH_WEB_PASSWORD}
+  public_url: null            # ex. http://serveur:8080 (lien dans les notifications)
+
+notifications:
+  webhook:
+    enabled: false
+    url: null                 # ex. ${DEPOTWATCH_WEBHOOK_URL}
+  email:
+    enabled: false
+    host: null
+    port: 587
+    starttls: true
+    username: null
+    password: null
+    sender: null
+    recipients: []
+  tcp:                        # événement texte vers un VMS (ex. « generic event »)
+    enabled: false
+    host: null
+    port: 1234
+    message: "DEPOT_{camera_id}"
+
+cameras:
+  - id: cam1
+    name: Bulle à verre
+    # Exemple Axis : sous-flux 1280x720 à 4 images/s pour limiter la charge
+    url: "rtsp://${CAM1_USER}:${CAM1_PASSWORD}@192.0.2.10/axis-media/media.amp?resolution=1280x720&fps=4"
+    analysis_fps: 2
+    zones:
+      # Relever les polygones avec la page /cameras/cam1 (coordonnées 0-1)
+      - {kind: watch, points: [[0.05, 0.35], [0.95, 0.35], [0.95, 0.75], [0.05, 0.75]]}
+      - {kind: exclude, points: [[0.40, 0.18], [0.75, 0.18], [0.75, 0.38], [0.40, 0.38]]}
+    rules:
+      static_seconds: 300       # l'objet doit rester 5 min après le départ des personnes
+      min_area_ratio: 0.004     # surface minimale (part de la zone surveillée)
+      diff_threshold: 28        # sensibilité (plus bas = plus sensible)
+      global_change_ratio: 0.35 # au-delà : changement d'éclairage, pas une alerte
+      calm_seconds: 8
+      visit_gap_s: 15
+      candidate_timeout_s: 30
+      clear_seconds: 60
+      buffer_minutes: 15
