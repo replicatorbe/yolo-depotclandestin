@@ -84,11 +84,83 @@ def cmd_check_camera(args: argparse.Namespace) -> int:
     return 0
 
 
+def _review_config(args: argparse.Namespace):
+    """Configuration pour travailler sur une base de revue (sans caméra en direct)."""
+    from depotwatch.config import AppConfig
+
+    try:
+        cfg = load_config(args.config)
+    except FileNotFoundError:
+        cfg = AppConfig(cameras=[{"id": "revue", "name": "Revue", "url": "file://none", "zones": []}])
+    if getattr(args, "data_dir", None):
+        cfg.data_dir = Path(args.data_dir).resolve()
+    return cfg
+
+
+def cmd_review(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from depotwatch.controllers.web_controller import create_app
+    from depotwatch.models.repository import DepositRepository
+
+    cfg = _review_config(args)
+    repo = DepositRepository(cfg.db_path)
+    app = create_app(cfg, repo, {})
+    print(f"revue de {cfg.data_dir} : http://{cfg.web.host}:{args.port or cfg.web.port}/?status=to_review")
+    uvicorn.run(app, host=cfg.web.host, port=args.port or cfg.web.port, log_level="warning")
+    return 0
+
+
+def cmd_mivia_propose(args: argparse.Namespace) -> int:
+    from depotwatch.config import DetectorConfig
+    from depotwatch.datasets.mivia import load_index
+    from depotwatch.datasets.proposals import frame_at, import_proposals, propose_boxes
+    from depotwatch.models.domain import DetectionKind
+    from depotwatch.models.repository import DepositRepository
+    from depotwatch.services.detector import YoloDetector
+    from depotwatch.services.evidence import EvidenceStore
+
+    cfg = _review_config(args)
+    try:
+        d = load_config(args.config).detector
+    except FileNotFoundError:
+        d = DetectorConfig()
+    detector = YoloDetector(d.model, d.device, d.confidence, d.imgsz, None)
+    repo, store = DepositRepository(cfg.db_path), EvidenceStore(cfg.evidence_dir)
+    kinds = set(args.kinds.split(","))
+    videos = [v for v in load_index(Path(args.root)) if v.positive and v.kind in kinds][: args.limit or None]
+    done = {d.note.split(" · ")[0] for d in repo.list(limit=100000) if d.note}
+    total = 0
+    for i, v in enumerate(videos, 1):
+        tag = f"Mivia {v.video_id}"
+        if tag in done:
+            continue
+        before = frame_at(v.path, max(0.0, (v.onset_s or 0) - 1))
+        after = frame_at(v.path, None)
+        if before is None or after is None:
+            print(f"[{i}/{len(videos)}] {v.video_id} : illisible")
+            continue
+        actors = [
+            det.bbox
+            for img in (before, after)
+            for det in detector.detect(img)
+            if det.kind in (DetectionKind.PERSON, DetectionKind.VEHICLE)
+        ]
+        boxes = propose_boxes(before, after, actors)
+        when = datetime(2026, 1, 1).astimezone()
+        import_proposals(repo, store, "mivia", before, after, boxes, when, f"{tag} · {v.kind} · {v.period}")
+        total += len(boxes)
+        print(f"[{i}/{len(videos)}] {v.video_id} : {len(boxes)} proposition(s)", flush=True)
+    repo.close()
+    print(f"{total} proposition(s) à valider : depotwatch review --data-dir {cfg.data_dir}")
+    return 0
+
+
 def cmd_export_dataset(args: argparse.Namespace) -> int:
     from depotwatch.dataset_export import export_deposits
     from depotwatch.models.repository import DepositRepository
 
-    cfg = load_config(args.config)
+    cfg = _review_config(args)
     repo = DepositRepository(cfg.db_path)
     res = export_deposits(
         repo,
@@ -172,7 +244,20 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--out", default="datasets/local")
     e.add_argument("--default-class", default="garbage_bag", help="classe d'un vrai dépôt sans étiquette")
     e.add_argument("--merge-with", help="data.yaml de la banque publique : écrit datasets/combined.yaml")
+    e.add_argument("--data-dir", help="base de revue à exporter (défaut : data_dir de la configuration)")
     e.set_defaults(func=cmd_export_dataset)
+
+    rv = sub.add_parser("review", help="qualifier les dépôts d'une base (propositions) sans caméra")
+    rv.add_argument("--data-dir", default="data-review")
+    rv.add_argument("--port", type=int, default=None)
+    rv.set_defaults(func=cmd_review)
+
+    mp = sub.add_parser("mivia-propose", help="proposer les objets déposés des vidéos Mivia (à valider)")
+    mp.add_argument("root", help="dossier contenant labels/ et videos/")
+    mp.add_argument("--data-dir", default="data-review")
+    mp.add_argument("--kinds", default="static", help="static,dynamic")
+    mp.add_argument("--limit", type=int, default=None)
+    mp.set_defaults(func=cmd_mivia_propose)
 
     ev = sub.add_parser("evaluate", help="mesurer la fiabilité sur des vidéos de référence annotées")
     ev.add_argument("manifest", help="manifeste YAML (voir README)")

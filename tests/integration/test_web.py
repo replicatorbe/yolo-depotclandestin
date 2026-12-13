@@ -137,3 +137,17 @@ def test_to_review_status_listed_filtered_and_qualifiable(env):
     assert "Vérification" in page and "non reconnu" in page
     assert client.post(f"/api/deposits/{dep.id}/status", json={"status": "true_positive"}).status_code == 200
     assert repo.get(dep.id).status == DepositStatus.TRUE_POSITIVE
+
+
+def test_review_mode_without_cameras(tmp_path):
+    cfg = make_cfg(tmp_path)
+    repo = DepositRepository(cfg.db_path)
+    dep = repo.add(
+        Deposit("mivia", DepositStatus.TO_REVIEW, NOW, NOW, [0.4, 0.5, 0.5, 0.6], 0.01, NOW, note="Mivia vid0153")
+    )
+    client = TestClient(create_app(cfg, repo, {}))
+    assert f"#{dep.id}" in client.get("/?status=to_review").text
+    assert client.get(f"/deposits/{dep.id}").status_code == 200
+    r = client.post(f"/deposits/{dep.id}/status", data={"status": "true_positive"}, follow_redirects=False)
+    assert r.status_code == 303 and repo.get(dep.id).status == DepositStatus.TRUE_POSITIVE
+    assert client.get("/api/health").status_code == 200
