@@ -146,6 +146,7 @@ class Deposit:
     verification: str | None = None
     hd_path: str | None = None
     author_path: str | None = None
+    plate_verdict: str | None = None
     extra: dict = field(default_factory=dict)
 
     @property
@@ -183,5 +184,6 @@ class Deposit:
             "verification": self.verification,
             "hd_path": self.hd_path,
             "author_path": self.author_path,
+            "plate_verdict": self.plate_verdict,
             "updated_at": iso(self.updated_at),
         }

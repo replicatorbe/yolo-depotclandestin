@@ -475,19 +475,39 @@ def cmd_calibrate_plates(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     repo = DepositRepository(cfg.db_path)
     now = datetime.now().astimezone()
-    deps = repo.departures_between(now - timedelta(days=args.days), now)
-    reads = repo.plates_between(now - timedelta(days=args.days), now)
+    since = now - timedelta(days=args.days)
+    deps, arrivals = repo.departures_between(since, now), repo.arrivals_between(since, now)
+    reads = repo.plates_between(since, now)
     repo.close()
     cal = calibrate_offset(deps, reads)
-    print(f"{len(deps)} départ(s) de véhicules, {len(reads)} lecture(s) de plaques, {cal['matches']} correspondance(s)")
-    if cal["offset_s"] is None:
-        print(f"pas assez de données : garder offset_s = {cfg.plates.offset_s}")
-        return 0
+    cal_in = calibrate_offset(arrivals, reads, lo=-120, hi=30)
     print(
-        f"plates:\n  offset_s: {cal['offset_s']:.1f}\n  tolerance_s: {cal['tolerance_s']:.1f}"
-        f"\n  direction: {cal['direction']}"
+        f"{len(deps)} départ(s), {len(arrivals)} arrivée(s), {len(reads)} lecture(s) ; "
+        f"{cal['matches']} correspondance(s) au départ, {cal_in['matches']} à l'arrivée"
     )
+    if cal["offset_s"] is None:
+        print(f"pas assez de données au départ : garder offset_s = {cfg.plates.offset_s}")
+        return 0
+    lines = [
+        "plates:",
+        f"  offset_s: {cal['offset_s']:.1f}",
+        f"  tolerance_s: {cal['tolerance_s']:.1f}",
+        f"  direction: {cal['direction']}",
+    ]
+    if cal_in["offset_s"] is not None:
+        lines.append(f"  arrival_offset_s: {cal_in['offset_s']:.1f}")
+    else:
+        lines.append("  # arrival_offset_s : pas assez de données (fenêtre par défaut −120 à +15 s)")
+    print("\n".join(lines))
     return 0
+
+
+def cmd_plate_scenarios(args: argparse.Namespace) -> int:
+    from depotwatch.scenarios import report_text, run_scenarios
+
+    rep = run_scenarios(Path(args.file))
+    print(report_text(rep))
+    return 1 if rep["wrong"] else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -597,6 +617,10 @@ def main(argv: list[str] | None = None) -> int:
     cp.add_argument("--url", help="URL de la caméra (défaut : plates.url)")
     cp.add_argument("--hours", type=float, default=1)
     cp.set_defaults(func=cmd_check_plates)
+
+    ps = sub.add_parser("plate-scenarios", help="mesurer la fiabilité de l'identification du véhicule")
+    ps.add_argument("file", help="scénarios YAML (voir tests/data/plate_scenarios.yaml)")
+    ps.set_defaults(func=cmd_plate_scenarios)
 
     cl = sub.add_parser("calibrate-plates", help="délai et sens entre départ des véhicules et lecture de plaque")
     cl.add_argument("--days", type=float, default=7)

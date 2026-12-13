@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS deposits (
     updated_at TEXT NOT NULL,
     verification TEXT,
     hd_path TEXT,
-    author_path TEXT
+    author_path TEXT,
+    plate_verdict TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_deposits_camera ON deposits(camera_id, confirmed_at);
 CREATE TABLE IF NOT EXISTS plates (
@@ -57,13 +58,16 @@ CREATE TABLE IF NOT EXISTS deposit_plates (
     score REAL NOT NULL,
     delta_s REAL NOT NULL,
     window TEXT NOT NULL,
+    evidence TEXT,
     PRIMARY KEY (deposit_id, plate_id)
 );
 CREATE TABLE IF NOT EXISTS vehicle_departures (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     camera_id TEXT NOT NULL,
     ts TEXT NOT NULL,
-    side TEXT
+    side TEXT,
+    arrival_ts TEXT,
+    label TEXT
 );
 CREATE TABLE IF NOT EXISTS plate_access (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -103,6 +107,7 @@ _COLUMNS = (
     "verification",
     "hd_path",
     "author_path",
+    "plate_verdict",
 )
 
 
@@ -131,11 +136,16 @@ class DepositRepository:
         """Bases créées par une version antérieure : statut « to_review » et colonne « verification »."""
         sql = self._conn.execute("SELECT sql FROM sqlite_master WHERE name='deposits'").fetchone()[0]
         if "to_review" in sql:
-            cols = {r[1] for r in self._conn.execute("PRAGMA table_info(deposits)")}
             with self._conn:
-                for col in _COLUMNS:
-                    if col not in cols:  # colonnes ajoutées par une version plus récente
-                        self._conn.execute(f"ALTER TABLE deposits ADD COLUMN {col} TEXT")
+                for table, wanted in (
+                    ("deposits", _COLUMNS),
+                    ("vehicle_departures", ("arrival_ts", "label")),
+                    ("deposit_plates", ("evidence",)),
+                ):
+                    cols = {r[1] for r in self._conn.execute(f"PRAGMA table_info({table})")}
+                    for col in wanted:
+                        if col not in cols:  # colonnes ajoutées par une version plus récente
+                            self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
             return
         cols = [r[1] for r in self._conn.execute("PRAGMA table_info(deposits)")]
         keep = ",".join(c for c in ("id", *_COLUMNS) if c in cols)
@@ -176,6 +186,7 @@ class DepositRepository:
             d.verification,
             d.hd_path,
             d.author_path,
+            d.plate_verdict,
         )
 
     @staticmethod
@@ -203,6 +214,7 @@ class DepositRepository:
             verification=row["verification"],
             hd_path=row["hd_path"],
             author_path=row["author_path"],
+            plate_verdict=row["plate_verdict"],
         )
 
     def add(self, d: Deposit) -> Deposit:
@@ -331,15 +343,26 @@ class DepositRepository:
     def link_plates(self, deposit_id: int, links) -> None:
         with self._lock, self._conn:
             self._conn.executemany(
-                "INSERT OR REPLACE INTO deposit_plates (deposit_id, plate_id, rank, score, delta_s, window)"
-                " VALUES (?,?,?,?,?,?)",
-                [(deposit_id, pid, rank, score, delta, window) for pid, rank, score, delta, window in links],
+                "INSERT OR REPLACE INTO deposit_plates (deposit_id, plate_id, rank, score, delta_s, window, evidence)"
+                " VALUES (?,?,?,?,?,?,?)",
+                [
+                    (
+                        deposit_id,
+                        link[0],
+                        link[1],
+                        link[2],
+                        link[3],
+                        link[4],
+                        json.dumps(link[5], ensure_ascii=False) if len(link) > 5 and link[5] else None,
+                    )
+                    for link in links
+                ],
             )
 
     def deposit_plates(self, deposit_id: int) -> list[dict]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT p.*, d.rank, d.score, d.delta_s, d.window FROM deposit_plates d"
+                "SELECT p.*, d.rank, d.score, d.delta_s, d.window, d.evidence FROM deposit_plates d"
                 " JOIN plates p ON p.id = d.plate_id WHERE d.deposit_id=? ORDER BY d.rank",
                 (deposit_id,),
             ).fetchall()
@@ -350,15 +373,26 @@ class DepositRepository:
                 "score": r["score"],
                 "delta_s": r["delta_s"],
                 "window": r["window"],
+                "evidence": json.loads(r["evidence"]) if r["evidence"] else {},
             }
             for r in rows
         ]
 
-    def add_departure(self, camera_id: str, ts, side: str | None) -> None:
+    def add_departure(self, camera_id: str, ts, side: str | None, arrival=None, label: str | None = None) -> None:
         with self._lock, self._conn:
             self._conn.execute(
-                "INSERT INTO vehicle_departures (camera_id, ts, side) VALUES (?,?,?)", (camera_id, _iso(ts), side)
+                "INSERT INTO vehicle_departures (camera_id, ts, side, arrival_ts, label) VALUES (?,?,?,?,?)",
+                (camera_id, _iso(ts), side, _iso(arrival), label),
             )
+
+    def arrivals_between(self, t1, t2) -> list:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT arrival_ts FROM vehicle_departures WHERE arrival_ts >= ? AND arrival_ts <= ?"
+                " ORDER BY arrival_ts",
+                (_iso(t1), _iso(t2)),
+            ).fetchall()
+        return [_dt(r[0]) for r in rows]
 
     def departures_between(self, t1, t2) -> list:
         with self._lock:

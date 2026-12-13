@@ -59,3 +59,8 @@ video { width: 100%; max-width: 960px; border-radius: 8px; background: #000; }
 #overlay polygon.current { fill: none; stroke: rgba(255, 255, 255, .5); stroke-dasharray: .01; }
 #overlay circle { fill: #fff; stroke: #1f6feb; stroke-width: .002; }
 pre { background: #111827; color: #e5e7eb; padding: 10px 12px; border-radius: 6px; overflow-x: auto; }
+
+.verdict-identifié { background: #dcfae6; color: var(--ok); font-weight: 600; }
+.verdict-probable { background: #fef0c7; color: var(--warn); }
+.verdict-incertain { background: #eef2f6; color: var(--muted); }
+.verdict-aucun { background: #eef2f6; color: var(--muted); }

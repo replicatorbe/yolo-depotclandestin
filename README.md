@@ -142,8 +142,13 @@ départ du véhicule relié au dépôt (suivi des acteurs).
   d'impact, personnes autorisées). DepotWatch ne consulte aucun registre d'immatriculation.
 - **Collecte** : lecture seule de l'historique de la caméra toutes les minutes. Les lectures non liées à un
   dépôt sont effacées après `retention_hours` (72 h).
-- **Appariement** : fenêtre autour de « départ + `offset_s` » ; score selon l'écart, le sens et la confiance.
-  `depotwatch calibrate-plates` déduit le délai et le sens habituels des départs observés.
+- **Identification fiable** : le véhicule d'un dépôt s'arrête, sa plaque doit donc être lue à l'aller puis au
+  retour, à un intervalle égal au stationnement observé ; le trafic de passage n'a pas ce comportement. S'y
+  ajoutent l'ordre de passage, le type et (de jour) la couleur. Verdict explicite dans la fiche :
+  **identifié** (aller-retour exact unique, aucun indice contraire), **probable**, **incertain** ou **aucun** ;
+  le système préfère « incertain » à une fausse certitude. `depotwatch plate-scenarios FICHIER.yaml` mesure la
+  fiabilité sur des scénarios de référence (0 erreur d'identification exigée).
+- `depotwatch calibrate-plates` déduit les délais (départ et arrivée) et les sens habituels des passages observés.
 - **Discrétion** : la plaque n'apparaît que dans la fiche du dépôt (jamais dans la liste, l'API générale,
   les notifications ni les journaux) ; chaque consultation est enregistrée.
 - `depotwatch check-plates --url …` teste l'accès à la caméra sans afficher de plaque.

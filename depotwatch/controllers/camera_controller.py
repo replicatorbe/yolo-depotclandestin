@@ -21,10 +21,11 @@ from depotwatch.services.detector import Detector, classify_label, label_fr
 from depotwatch.services.evidence import EvidenceStore
 from depotwatch.services.frame_buffer import FrameBuffer
 from depotwatch.services.notifier import Notifier
-from depotwatch.services.plates import candidates, copy_to_deposit, plates_summary
+from depotwatch.services.plates import copy_to_deposit
 from depotwatch.services.scene_monitor import SceneMonitor
 from depotwatch.services.snapshot import fetch_snapshot
 from depotwatch.services.tracker import Tracker, author_for
+from depotwatch.services.vehicle_match import ReadInfo, VehicleVisit, color_signature, match_vehicle, verdict_summary
 from depotwatch.services.video_source import Frame, redact_url
 from depotwatch.views.renderer import render_deposit, render_live
 
@@ -251,14 +252,14 @@ class CameraController:
             elif getattr(self.judge, "mode", "single") != "pair":
                 judge_p = self.judge.prob(image, box_f)
         author = author_for(self.tracker, cand.bbox, cand.first_seen, self.rules.link_window_s)
-        plate_cands = self._plate_candidates(author)
+        vehicle_verdict = self._identify_vehicle(author)
         status = decide_status(
             label, self.verification.unrecognized, judge_p, self.judge_accept, self.judge_reject, author is not None
         )
         checks = [ev.verification.summary()] if ev.verification else []
         checks.append(f"auteur probable : {author.summary()}" if author else "aucun passage au contact de l'objet")
-        if plate_cands is not None:
-            checks.append(plates_summary(plate_cands))  # jamais la plaque elle-même
+        if vehicle_verdict is not None:
+            checks.append(verdict_summary(vehicle_verdict))  # jamais la plaque elle-même
         checks.append(f"modèle : {label_fr(label)} {conf:.2f}" if label else "modèle : objet non reconnu")
         if hd is not None:
             checks.append("photo HD")
@@ -303,14 +304,17 @@ class CameraController:
             verification=summary,
             hd_path=self.store.save_jpeg(folder, "apres_hd.jpg", hd) if hd is not None else None,
             author_path=self._save_author(folder, author),
+            plate_verdict=vehicle_verdict.level if vehicle_verdict is not None else None,
         )
         self.repo.add(dep)
         assert dep.id is not None
-        if plate_cands:
-            self.repo.link_plates(
-                dep.id, [(c.read.id, i + 1, c.score, c.delta_s, c.window) for i, c in enumerate(plate_cands)]
-            )
-            copy_to_deposit(self.store, folder, plate_cands)
+        if vehicle_verdict is not None and vehicle_verdict.matches:
+            links = [
+                (m.read.id, i + 1, m.score, m.evidence.get("écart_s", 0.0), "départ", m.evidence)
+                for i, m in enumerate(vehicle_verdict.matches)
+            ]
+            self.repo.link_plates(dep.id, links)
+            copy_to_deposit(self.store, folder, [m for m in vehicle_verdict.matches])
         self.engine.add_active(dep.id, cand.bbox, gray)
         self.events.append(("confirmed", dep.id))
         log.warning(
@@ -334,23 +338,49 @@ class CameraController:
             w = self.monitor.size[0] if self.monitor else 1
             cx = (t.box.x1 + t.box.x2) / 2
             side = "gauche" if cx < w * 0.2 else ("droite" if cx > w * 0.8 else "bas")
-            self.repo.add_departure(self.cfg.id, t.last, side)
+            self.repo.add_departure(self.cfg.id, t.last, side, t.first, t.main_label)
         if len(self._departed) > 10000:
             self._departed = {t.id for t in self.tracker.all_tracks()}
 
-    def _plate_candidates(self, author):
-        """Plaques compatibles avec le véhicule lié au dépôt ; None si la fonction est désactivée."""
+    def _identify_vehicle(self, author):
+        """Verdict d'identification du véhicule lié au dépôt (spec 011) ; None si la fonction est désactivée."""
         if self.plates_cfg is None:
             return None
         vehicle = None
         if author is not None:
             vehicle = author.track if author.track.kind == DetectionKind.VEHICLE else author.vehicle
         if vehicle is None:
-            return []
+            return match_vehicle(None, [], [], self.plates_cfg, {})
         c = self.plates_cfg
-        lo = vehicle.first + timedelta(seconds=min(0.0, c.arrival_offset_s or 0.0) - c.tolerance_s)
+        reads = self.repo.plates_between(
+            vehicle.first - timedelta(seconds=900), vehicle.last + timedelta(seconds=c.offset_s + c.tolerance_s + 60)
+        )
+        departures = self.repo.departures_between(
+            vehicle.last - timedelta(seconds=90), vehicle.last + timedelta(seconds=90)
+        )
+        visit = VehicleVisit(vehicle.first, vehicle.last, vehicle.main_label, self._track_color(vehicle))
+        infos = {}
+        lo = vehicle.last + timedelta(seconds=c.offset_s - c.tolerance_s)
         hi = vehicle.last + timedelta(seconds=c.offset_s + c.tolerance_s)
-        return candidates(self.repo.plates_between(lo, hi), vehicle.last, vehicle.first, c)
+        for r in reads:
+            if lo <= r.ts <= hi and r.vehicle_path:
+                img = cv2.imread(str(self.store.root / r.vehicle_path))
+                if img is not None:
+                    dets = [d for d in self.detector.detect(img) if d.kind == DetectionKind.VEHICLE]
+                    big = max(dets, key=lambda d: d.bbox.area) if dets else None
+                    infos[r.car_id] = ReadInfo(big.label if big else None, color_signature(img))
+        return match_vehicle(visit, reads, departures, c, infos)
+
+    def _track_color(self, track):
+        """Couleur du véhicule au meilleur instant (image du tampon), None si noir et blanc ou indisponible."""
+        if track.best_ts is None or track.best_box is None or self.monitor is None:
+            return None
+        shot = self.buffer.at_or_before(track.best_ts)
+        img = cv2.imdecode(np.frombuffer(shot[1], np.uint8), cv2.IMREAD_COLOR) if shot else None
+        if img is None:
+            return None
+        b = self.monitor.to_frame(track.best_box)
+        return color_signature(img[max(0, b.y1) : b.y2, max(0, b.x1) : b.x2])
 
     def _save_author(self, folder, author) -> str | None:
         """Meilleure image de l'auteur probable (preuve du dépôt, même conservation que les autres)."""

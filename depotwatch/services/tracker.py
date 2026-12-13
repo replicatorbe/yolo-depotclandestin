@@ -24,6 +24,11 @@ class Track:
     best_area: int = 0
     best_ts: datetime | None = None
     best_box: BBox | None = None
+    labels: dict = field(default_factory=dict)  # étiquette YOLO → nombre d'images
+
+    @property
+    def main_label(self) -> str | None:
+        return max(self.labels, key=self.labels.get) if self.labels else None
 
     @property
     def first(self) -> datetime:
@@ -49,8 +54,10 @@ class Track:
         dx, dy = (b1.x1 - b0.x1) * k, (b1.y1 - b0.y1) * k
         return BBox(int(b1.x1 + dx), int(b1.y1 + dy), int(b1.x2 + dx), int(b1.y2 + dy))
 
-    def add(self, ts: datetime, box: BBox) -> None:
+    def add(self, ts: datetime, box: BBox, label: str | None = None) -> None:
         self.points.append((ts, box))
+        if label:
+            self.labels[label] = self.labels.get(label, 0) + 1
         if box.area > self.best_area:
             self.best_area, self.best_ts, self.best_box = box.area, ts, box
 
@@ -87,13 +94,13 @@ class Tracker:
         for _, d, t in sorted(pairs, key=lambda p: -p[0]):
             if id(d) in used_d or t.id in used_t:
                 continue
-            t.add(ts, d.bbox)
+            t.add(ts, d.bbox, d.label)
             used_d.add(id(d))
             used_t.add(t.id)
         for d in actors:
             if id(d) not in used_d:
                 t = Track(next(self._ids), d.kind)
-                t.add(ts, d.bbox)
+                t.add(ts, d.bbox, d.label)
                 self.active.append(t)
         still = []
         for t in self.active:

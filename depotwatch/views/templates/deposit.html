@@ -38,20 +38,31 @@
       {% if d.verification %}<dt>Vérification</dt><dd>{{ d.verification }}</dd>{% endif %}
     </dl>
     {% if plates %}
-    <h3>Véhicule probable (caméra de plaques)</h3>
-    <p class="muted">Piste à confirmer par un agent autorisé, à partir de la vidéo du VMS. Consultation enregistrée.</p>
+    <h3>Véhicule (caméra de plaques)</h3>
+    {% set verdicts = {"identifié": "Identifié — indices concordants", "probable": "Probable — à confirmer avec la vidéo",
+                       "incertain": "Incertain — plusieurs candidats, l'agent tranche", "aucun": "Aucun véhicule identifiable"} %}
+    <p><span class="pill verdict-{{ d.plate_verdict or 'aucun' }}">{{ verdicts.get(d.plate_verdict, d.plate_verdict or "—") }}</span></p>
+    <p class="muted">Piste à confirmer par un agent autorisé, à partir de la vidéo du VMS. Consultation enregistrée.
+      ✓ indice concordant · ✗ contraire · ≈ à un caractère près · — sans information.</p>
     <table>
-      <tr><th>#</th><th>Plaque</th><th>Pays</th><th>Lue à</th><th>Écart</th><th>Fenêtre</th><th>Confiance</th><th>Images</th></tr>
+      <tr><th>#</th><th>Plaque</th><th>Lue au départ</th><th>Écart</th><th>Aller-retour</th><th>Ordre</th><th>Type</th><th>Couleur</th><th>Confiance</th><th>Véhicule (plaques)</th></tr>
       {% for c in plates %}
+      {% set e = c.evidence or {} %}
       <tr>
-        <td>{{ c.rank }}</td><td><strong>{{ c.read.text }}</strong></td><td>{{ c.read.country or '' }}</td>
-        <td>{{ c.read.ts | dt }}</td><td>{{ c.delta_s | round | int }} s</td><td>{{ c.window }}</td>
+        <td>{{ c.rank }}</td><td><strong>{{ c.read.text }}</strong> {{ c.read.country or '' }}</td>
+        <td>{{ c.read.ts | dt }}</td><td>{{ c.delta_s | round | int }} s</td>
+        <td title="{{ e.get('lecture_arrivée', '') }}">{{ e.get('aller_retour', '—') }}</td>
+        <td>{{ e.get('ordre', '—') }}</td><td>{{ e.get('type', '—') }}</td><td>{{ e.get('couleur', '—') }}</td>
         <td>{{ '%.2f' % c.read.confidence if c.read.confidence is not none else '—' }}</td>
-        <td>{% if c.read.plate_path %}<a href="/evidence/{{ c.read.plate_path }}">plaque</a>{% endif %}
-            {% if c.read.vehicle_path %}<a href="/evidence/{{ c.read.vehicle_path }}">véhicule</a>{% endif %}</td>
+        <td>{% if c.read.vehicle_path %}<a href="/evidence/{{ c.read.vehicle_path }}"><img src="/evidence/{{ c.read.vehicle_path }}" style="height:60px"></a>{% endif %}
+            {% if c.read.plate_path %}<a href="/evidence/{{ c.read.plate_path }}"><img src="/evidence/{{ c.read.plate_path }}" style="height:24px"></a>{% endif %}</td>
       </tr>
       {% endfor %}
     </table>
+    {% if d.author_path %}
+    <p>À comparer avec le véhicule vu au contact du dépôt (caméra des bulles) :</p>
+    <a href="/evidence/{{ d.author_path }}"><img src="/evidence/{{ d.author_path }}" style="max-width:480px"></a>
+    {% endif %}
     <p class="muted">{{ plate_accesses | length }} consultation(s) enregistrée(s).</p>
     {% endif %}
     {% if notifications %}

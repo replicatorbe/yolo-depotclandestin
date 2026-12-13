@@ -1,0 +1,102 @@
+# Scénarios de référence (plaques fictives). Heures en secondes relatives à l'arrivée du véhicule du dépôt
+# dans la zone des bulles. Sens : 3 = vers le site (arrivée), 2 = depuis le site (départ).
+defaults:
+  cfg: {offset_s: 13, tolerance_s: 20, direction: 2}
+scenarios:
+  - name: trafic simultané (3 véhicules au départ)
+    visit: {arrival: 0, departure: 120, label: car}
+    departures: [120]
+    reads:
+      - {t: -12, text: 1AAA001, direction: 3}
+      - {t: 129, text: 1BBB002, direction: 2}
+      - {t: 133, text: 1AAA001, direction: 2}
+      - {t: 136, text: 1CCC003, direction: 2}
+    expect: {verdict: identifié, plate: 1AAA001}
+
+  - name: dépassement entre les caméras (aller-retour et ordre se contredisent)
+    visit: {arrival: 0, departure: 120, label: car}
+    departures: [120, 125]
+    reads:
+      - {t: -10, text: 1AAA001, direction: 3}
+      - {t: 133, text: 1DDD004, direction: 2}
+      - {t: 140, text: 1AAA001, direction: 2}
+    expect: {verdict: incertain}
+
+  - name: autre véhicule stationné aux mêmes heures, arrivée du dépôt non lue
+    visit: {arrival: 0, departure: 120, label: car}
+    departures: [118, 120]
+    reads:
+      - {t: -14, text: 1OOO015, direction: 3}
+      - {t: 131, text: 1OOO015, direction: 2}
+      - {t: 134, text: 1AAA001, direction: 2}
+    expect: {verdict: incertain}
+
+  - name: arrivée non lue, ordre de passage
+    visit: {arrival: 0, departure: 120, label: car}
+    departures: [110, 120]
+    reads:
+      - {t: 123, text: 1EEE005, direction: 2}
+      - {t: 133, text: 1AAA001, direction: 2}
+    expect: {verdict: probable, plate: 1AAA001}
+
+  - name: lecture erronée d'un caractère à l'arrivée
+    visit: {arrival: 0, departure: 120, label: car}
+    departures: [120]
+    reads:
+      - {t: -11, text: 1AAA0O1, direction: 3}
+      - {t: 131, text: 1FFF006, direction: 2}
+      - {t: 133, text: 1AAA001, direction: 2}
+    expect: {verdict: probable, plate: 1AAA001}
+
+  - name: deux véhicules stationnés en même temps
+    visit: {arrival: 0, departure: 120, label: car}
+    departures: [120, 125]
+    reads:
+      - {t: -312, text: 1XXX009, direction: 3}
+      - {t: -12, text: 1AAA001, direction: 3}
+      - {t: 133, text: 1AAA001, direction: 2}
+      - {t: 138, text: 1XXX009, direction: 2}
+    expect: {verdict: identifié, plate: 1AAA001}
+
+  - name: passant qui fait demi-tour, arrivée du dépôt non lue
+    visit: {arrival: 0, departure: 120, label: car}
+    departures: [120]
+    reads:
+      - {t: 125, text: 1PPP007, direction: 2}
+      - {t: 131, text: 1PPP007, direction: 3}
+      - {t: 133, text: 1AAA001, direction: 2}
+    expect: {verdict: incertain}
+
+  - name: nuit, images sans couleur
+    visit: {arrival: 0, departure: 300, label: truck}
+    departures: [300]
+    reads:
+      - {t: -14, text: 1AAA001, direction: 3, label: truck}
+      - {t: 309, text: 1GGG008, direction: 2, label: car}
+      - {t: 313, text: 1AAA001, direction: 2, label: truck}
+    expect: {verdict: identifié, plate: 1AAA001}
+
+  - name: type incompatible malgré l'aller-retour
+    visit: {arrival: 0, departure: 120, label: car}
+    departures: [120]
+    reads:
+      - {t: -12, text: 1MMM010, direction: 3, label: motorcycle}
+      - {t: 133, text: 1MMM010, direction: 2, label: motorcycle}
+      - {t: 135, text: 1HHH011, direction: 2, label: car}
+    expect: {verdict: incertain}
+
+  - name: couleur très différente de jour
+    visit: {arrival: 0, departure: 120, label: car, color: [60, 60, 30]}
+    departures: [120]
+    reads:
+      - {t: -12, text: 1RRR012, direction: 3, color: [50, -40, -30]}
+      - {t: 133, text: 1RRR012, direction: 2, color: [50, -40, -30]}
+      - {t: 131, text: 1SSS013, direction: 2, color: [58, 58, 28]}
+    expect: {verdict: incertain}
+
+  - name: dépôt à pied (aucun véhicule lié)
+    visit: null
+    departures: []
+    reads:
+      - {t: 133, text: 1TTT014, direction: 2}
+    expect: {verdict: aucun}

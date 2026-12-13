@@ -204,10 +204,13 @@ def test_vehicle_section_shows_plate_and_logs_access(tmp_path):
         )
     )
     pid = repo.add_plate(PlateRead("anpr", "77", NOW, "1TST001", "BEL", 2, 0.8, None, None))
-    repo.link_plates(dep.id, [(pid, 1, 0.7, 13.0, "départ")])
+    dep.plate_verdict = "identifié"
+    repo.update(dep)
+    repo.link_plates(dep.id, [(pid, 1, 4.2, 13.0, "départ", {"aller_retour": "✓", "ordre": "—", "type": "✓"})])
     client = TestClient(create_app(cfg, repo, {}))
     page = client.get(f"/deposits/{dep.id}").text
-    assert "Véhicule probable" in page and "1TST001" in page and "13 s" in page
+    assert "Véhicule (caméra de plaques)" in page and "1TST001" in page and "13 s" in page
+    assert "Identifié" in page and "✓" in page
     assert len(repo.plate_accesses(dep.id)) == 1
     assert "1TST001" not in client.get("/").text  # jamais dans la liste
     assert "1TST001" not in str(client.get(f"/api/deposits/{dep.id}").json())  # ni dans l'API générale
