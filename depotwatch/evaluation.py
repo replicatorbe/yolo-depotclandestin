@@ -238,7 +238,7 @@ def match(
 # -- exécution -------------------------------------------------------------------
 
 
-def run_item(item: Item, detector: Detector, workdir: Path) -> ItemResult:
+def run_item(item: Item, detector: Detector, workdir: Path, detector_cfg=None) -> ItemResult:
     from depotwatch.app import Application  # import tardif : évite un cycle
     from depotwatch.services.video_source import FileSource
 
@@ -246,6 +246,7 @@ def run_item(item: Item, detector: Detector, workdir: Path) -> ItemResult:
         shutil.rmtree(workdir)
     cfg = AppConfig(
         data_dir=workdir,
+        **({"detector": detector_cfg} if detector_cfg is not None else {}),
         verification=item.verification,
         cameras=[
             CameraConfig(
@@ -280,7 +281,9 @@ def run_item(item: Item, detector: Detector, workdir: Path) -> ItemResult:
     return ItemResult(item, alerts, m)
 
 
-def run_manifest(path: Path, detector: Detector, workdir: Path | None = None, progress=None) -> Report:
+def run_manifest(
+    path: Path, detector: Detector, workdir: Path | None = None, progress=None, detector_cfg=None
+) -> Report:
     items = load_manifest(path)
     tmp = None
     if workdir is None:
@@ -289,7 +292,7 @@ def run_manifest(path: Path, detector: Detector, workdir: Path | None = None, pr
     totals, groups, results = Metrics(), {}, []
     try:
         for i, item in enumerate(items):
-            res = run_item(item, detector, Path(workdir) / f"{i:04d}")
+            res = run_item(item, detector, Path(workdir) / f"{i:04d}", detector_cfg)
             results.append(res)
             totals.add(res.metrics)
             for k, v in item.group.items():

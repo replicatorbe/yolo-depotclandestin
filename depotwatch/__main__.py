@@ -184,20 +184,20 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     from depotwatch.evaluation import run_manifest
     from depotwatch.services.detector import NullDetector, YoloDetector
 
+    try:
+        d = load_config(args.config).detector
+    except FileNotFoundError:
+        d = DetectorConfig()
     if args.no_detector:
-        detector = NullDetector()
+        detector, d = NullDetector(), DetectorConfig()
     else:
-        try:
-            d = load_config(args.config).detector
-        except FileNotFoundError:
-            d = DetectorConfig()
         detector = YoloDetector(d.model, d.device, d.confidence, d.imgsz, d.object_model)
 
     def progress(i, n, res):
         m = res.metrics
         print(f"[{i}/{n}] {res.item.video.name} : trouvés {m.tp}, manqués {m.fn}, fausses alertes {m.fp}", flush=True)
 
-    report = run_manifest(Path(args.manifest), detector, progress=None if args.quiet else progress)
+    report = run_manifest(Path(args.manifest), detector, progress=None if args.quiet else progress, detector_cfg=d)
     print(report.text())
     if args.json:
         Path(args.json).write_text(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
@@ -378,6 +378,8 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
     from depotwatch.model_benchmark import JudgeScorer, calibrate, load_index
 
     rows = [r for r in load_index(Path(args.index), "test")]
+    if args.sources:
+        rows = [r for r in rows if r["source"] in args.sources.split(",")]
     scorer = JudgeScorer(args.judge, tta=args.tta)
     items = [(r, cv2.imread(r["path"])) for r in rows]
     items = [(r, c) for r, c in items if c is not None]
@@ -543,6 +545,7 @@ def main(argv: list[str] | None = None) -> int:
     ca.add_argument("--precision", type=float, default=0.95)
     ca.add_argument("--max-miss", type=float, default=0.02)
     ca.add_argument("--tta", action="store_true")
+    ca.add_argument("--sources", help="calibrer seulement sur ces sources, ex. reel,mivia (cas réels validés)")
     ca.set_defaults(func=cmd_calibrate)
 
     mn = sub.add_parser("mine-negatives", help="pièges : zones d'images sans dépôt notées haut par le juge")
