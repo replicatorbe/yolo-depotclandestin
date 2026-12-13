@@ -155,7 +155,7 @@ class Deposit:
 
     @property
     def is_active(self) -> bool:
-        return self.status in ACTIVE_STATUSES
+        return self.status in ACTIVE_STATUSES and self.removed_at is None
 
     def to_dict(self) -> dict:
         def iso(d: datetime | None) -> str | None:

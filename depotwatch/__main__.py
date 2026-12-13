@@ -476,7 +476,8 @@ def cmd_calibrate_plates(args: argparse.Namespace) -> int:
     repo = DepositRepository(cfg.db_path)
     now = datetime.now().astimezone()
     since = now - timedelta(days=args.days)
-    deps, arrivals = repo.departures_between(since, now), repo.arrivals_between(since, now)
+    camera = args.camera or cfg.cameras[0].id  # une seule caméra : un même véhicule vu deux fois fausserait le calage
+    deps, arrivals = repo.departures_between(since, now, camera), repo.arrivals_between(since, now)
     reads = repo.plates_between(since, now)
     repo.close()
     cal = calibrate_offset(deps, reads)
@@ -624,6 +625,7 @@ def main(argv: list[str] | None = None) -> int:
 
     cl = sub.add_parser("calibrate-plates", help="délai et sens entre départ des véhicules et lecture de plaque")
     cl.add_argument("--days", type=float, default=7)
+    cl.add_argument("--camera", help="caméra dont les départs servent au calage (défaut : la première)")
     cl.set_defaults(func=cmd_calibrate_plates)
 
     ca = sub.add_parser("calibrate", help="seuils du juge pour une précision cible")

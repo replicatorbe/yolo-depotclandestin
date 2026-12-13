@@ -94,7 +94,14 @@ def test_retention_purges_old_deposits(tmp_path):
     store = EvidenceStore(tmp_path / "evidence")
     old_folder = store.folder_for("cam1", NOW - timedelta(days=40))
     old_rel = store.save_jpeg(old_folder, "apres.jpg", background())
-    repo.add(deposit(confirmed_at=NOW - timedelta(days=40), after_path=old_rel))
+    repo.add(
+        deposit(
+            confirmed_at=NOW - timedelta(days=40),
+            after_path=old_rel,
+            status=DepositStatus.REMOVED,
+            removed_at=NOW - timedelta(days=39),
+        )
+    )  # résolu : purgé ; un dépôt encore au sol est gardé
     repo.add(deposit(confirmed_at=NOW - timedelta(days=2)))
     assert purge(repo, store, 30, now=NOW) == 1
     assert len(repo.list()) == 1

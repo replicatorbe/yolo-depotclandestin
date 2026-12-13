@@ -157,7 +157,8 @@ def author_for(
     for t in tracker.all_tracks():
         if len(t.points) < min_points:
             continue
-        if t.first > appeared_at or (t.last - appeared_at).total_seconds() > link_window_s:
+        gap = (appeared_at - t.last).total_seconds()  # > 0 : parti avant l'apparition
+        if t.first > appeared_at or gap > link_window_s or -gap > link_window_s:
             continue
         contacts = [ts for ts, b in t.points if b.intersection(zone) > 0 and ts <= appeared_at]
         if not contacts:

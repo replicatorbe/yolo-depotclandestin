@@ -214,24 +214,25 @@ def _iou(a: list[float], b: list[float]) -> float:
 def match(
     expected: list[Expected], alerts: list[Alert], tol_before: float, tol_after: float, min_iou: float
 ) -> tuple[list[tuple[Expected, Alert]], list[Alert], list[Expected]]:
-    """Appariement glouton : chaque attendu prend l'alerte libre la plus proche dans sa fenêtre."""
-    free = list(alerts)
+    """Appariement optimal pour des fenêtres de même largeur : chaque attendu, dans l'ordre chronologique,
+    prend l'alerte libre compatible la plus ancienne (maximise le nombre d'appariements)."""
+    free = sorted(alerts, key=lambda a: a.appeared_at)
     pairs, missed = [], []
     for exp in sorted(expected, key=lambda e: e.at):
-        best, best_gap = None, None
+        chosen = None
         for a in free:
             gap = (a.appeared_at - exp.at).total_seconds()
             if not -tol_before <= gap <= tol_after:
                 continue
             if exp.bbox is not None and _iou(exp.bbox, a.bbox) < min_iou:
                 continue
-            if best_gap is None or abs(gap) < best_gap:
-                best, best_gap = a, abs(gap)
-        if best is None:
+            chosen = a
+            break
+        if chosen is None:
             missed.append(exp)
         else:
-            free.remove(best)
-            pairs.append((exp, best))
+            free.remove(chosen)
+            pairs.append((exp, chosen))
     return pairs, free, missed
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from depotwatch.models.domain import Deposit, DepositStatus
@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS plates (
     UNIQUE (source, car_id)
 );
 CREATE INDEX IF NOT EXISTS idx_plates_ts ON plates(ts);
+CREATE INDEX IF NOT EXISTS idx_plates_source_ts ON plates(source, ts);
 CREATE TABLE IF NOT EXISTS deposit_plates (
     deposit_id INTEGER NOT NULL,
     plate_id INTEGER NOT NULL,
@@ -75,6 +76,12 @@ CREATE TABLE IF NOT EXISTS plate_access (
     user TEXT NOT NULL,
     ts TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_departures_ts ON vehicle_departures(ts);
+CREATE INDEX IF NOT EXISTS idx_departures_arrival ON vehicle_departures(arrival_ts);
+CREATE INDEX IF NOT EXISTS idx_plate_access_dep ON plate_access(deposit_id);
+CREATE INDEX IF NOT EXISTS idx_deposit_plates_plate ON deposit_plates(plate_id);
+CREATE INDEX IF NOT EXISTS idx_deposits_confirmed ON deposits(confirmed_at);
+CREATE INDEX IF NOT EXISTS idx_deposits_status ON deposits(status, confirmed_at);
 CREATE TABLE IF NOT EXISTS notifications (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     deposit_id INTEGER NOT NULL REFERENCES deposits(id) ON DELETE CASCADE,
@@ -83,6 +90,7 @@ CREATE TABLE IF NOT EXISTS notifications (
     ok INTEGER NOT NULL,
     error TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_notifications_dep ON notifications(deposit_id);
 """
 
 _COLUMNS = (
@@ -112,11 +120,27 @@ _COLUMNS = (
 
 
 def _iso(d: datetime | None) -> str | None:
-    return d.isoformat() if d else None
+    """Horodatages stockés en UTC : les comparaisons textuelles en SQL restent justes toute l'année
+    (heure d'été / d'hiver)."""
+    if d is None:
+        return None
+    if d.tzinfo is None:
+        d = d.astimezone()
+    return d.astimezone(UTC).isoformat()
 
 
 def _dt(s: str | None) -> datetime | None:
-    return datetime.fromisoformat(s) if s else None
+    """Relu en heure locale (affichage, journaux)."""
+    return datetime.fromisoformat(s).astimezone() if s else None
+
+
+_TIME_COLUMNS = {
+    "deposits": ("appeared_at", "confirmed_at", "removed_at", "visit_start", "visit_end", "updated_at"),
+    "notifications": ("sent_at",),
+    "plates": ("ts",),
+    "vehicle_departures": ("ts", "arrival_ts"),
+    "plate_access": ("ts",),
+}
 
 
 class DepositRepository:
@@ -131,6 +155,26 @@ class DepositRepository:
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.executescript(_SCHEMA)
         self._migrate()
+        self._migrate_utc()
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA synchronous=NORMAL")
+
+    def _migrate_utc(self) -> None:
+        """Version 1 : horodatages réécrits en UTC (les anciennes lignes étaient en heure locale)."""
+        if self._conn.execute("PRAGMA user_version").fetchone()[0] >= 1:
+            return
+        with self._conn:
+            for table, cols in _TIME_COLUMNS.items():
+                for col in cols:
+                    rows = self._conn.execute(f"SELECT rowid, {col} FROM {table} WHERE {col} IS NOT NULL").fetchall()
+                    for rowid, value in rows:
+                        try:
+                            utc = _iso(datetime.fromisoformat(value))
+                        except ValueError:
+                            continue
+                        if utc != value:
+                            self._conn.execute(f"UPDATE {table} SET {col}=? WHERE rowid=?", (utc, rowid))
+            self._conn.execute("PRAGMA user_version = 1")
 
     def _migrate(self) -> None:
         """Bases créées par une version antérieure : statut « to_review » et colonne « verification »."""
@@ -261,18 +305,28 @@ class DepositRepository:
     def active_for_camera(self, camera_id: str) -> list[Deposit]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM deposits WHERE camera_id=? AND status IN ('confirmed','to_review','true_positive')",
+                "SELECT * FROM deposits WHERE camera_id=? AND status IN ('confirmed','to_review','true_positive')"
+                " AND removed_at IS NULL",
                 (camera_id,),
             ).fetchall()
         return [self._from_row(r) for r in rows]
 
-    def older_than(self, cutoff: datetime) -> list[Deposit]:
+    def purgeable_before(self, cutoff: datetime) -> list[Deposit]:
+        """Dépôts résolus (fausse alerte, enlevé) confirmés avant `cutoff`. Un dépôt encore au sol n'est pas
+        purgé : il est toujours surveillé et sa preuve reste utile tant qu'il n'est pas enlevé."""
         with self._lock:
-            rows = self._conn.execute("SELECT * FROM deposits WHERE confirmed_at < ?", (_iso(cutoff),)).fetchall()
+            rows = self._conn.execute(
+                "SELECT * FROM deposits WHERE confirmed_at < ? AND (status IN ('false_positive','removed')"
+                " OR removed_at IS NOT NULL)",
+                (_iso(cutoff),),
+            ).fetchall()
         return [self._from_row(r) for r in rows]
 
     def delete(self, deposit_id: int) -> None:
+        """Supprime le dépôt et ce qui y est rattaché (liens de plaques, journal de consultation)."""
         with self._lock, self._conn:
+            self._conn.execute("DELETE FROM deposit_plates WHERE deposit_id=?", (deposit_id,))
+            self._conn.execute("DELETE FROM plate_access WHERE deposit_id=?", (deposit_id,))
             self._conn.execute("DELETE FROM deposits WHERE id=?", (deposit_id,))
 
     def add_notification(self, deposit_id: int, channel: str, ok: bool, error: str | None, at: datetime) -> None:
@@ -394,11 +448,13 @@ class DepositRepository:
             ).fetchall()
         return [_dt(r[0]) for r in rows]
 
-    def departures_between(self, t1, t2) -> list:
+    def departures_between(self, t1, t2, camera_id: str | None = None) -> list:
+        sql, args = "SELECT ts FROM vehicle_departures WHERE ts >= ? AND ts <= ?", [_iso(t1), _iso(t2)]
+        if camera_id is not None:
+            sql += " AND camera_id = ?"
+            args.append(camera_id)
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT ts FROM vehicle_departures WHERE ts >= ? AND ts <= ? ORDER BY ts", (_iso(t1), _iso(t2))
-            ).fetchall()
+            rows = self._conn.execute(sql + " ORDER BY ts", args).fetchall()
         return [_dt(r[0]) for r in rows]
 
     def purge_departures(self, cutoff) -> None:

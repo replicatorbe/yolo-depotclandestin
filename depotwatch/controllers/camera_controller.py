@@ -34,6 +34,13 @@ log = logging.getLogger(__name__)
 LIVE_MAX_WIDTH = 1280
 
 
+def box_in_image(box_frame: BBox, frame_wh: tuple[int, int], img: np.ndarray) -> BBox:
+    """Boîte en coordonnées de l'image d'origine → coordonnées d'une image du tampon (réduite au stockage)."""
+    h, w = img.shape[:2]
+    sx, sy = w / frame_wh[0], h / frame_wh[1]
+    return BBox(int(box_frame.x1 * sx), int(box_frame.y1 * sy), int(box_frame.x2 * sx), int(box_frame.y2 * sy))
+
+
 def decide_status(
     label: str | None,
     unrecognized: str,
@@ -356,7 +363,7 @@ class CameraController:
             vehicle.first - timedelta(seconds=900), vehicle.last + timedelta(seconds=c.offset_s + c.tolerance_s + 60)
         )
         departures = self.repo.departures_between(
-            vehicle.last - timedelta(seconds=90), vehicle.last + timedelta(seconds=90)
+            vehicle.last - timedelta(seconds=90), vehicle.last + timedelta(seconds=90), self.cfg.id
         )
         visit = VehicleVisit(vehicle.first, vehicle.last, vehicle.main_label, self._track_color(vehicle))
         infos = {}
@@ -379,7 +386,7 @@ class CameraController:
         img = cv2.imdecode(np.frombuffer(shot[1], np.uint8), cv2.IMREAD_COLOR) if shot else None
         if img is None:
             return None
-        b = self.monitor.to_frame(track.best_box)
+        b = box_in_image(self.monitor.to_frame(track.best_box), self.monitor.frame_size, img)
         return color_signature(img[max(0, b.y1) : b.y2, max(0, b.x1) : b.x2])
 
     def _save_author(self, folder, author) -> str | None:
@@ -392,7 +399,7 @@ class CameraController:
         img = cv2.imdecode(np.frombuffer(shot[1], np.uint8), cv2.IMREAD_COLOR)
         if img is None:
             return None
-        b = self.monitor.to_frame(author.contact_box)
+        b = box_in_image(self.monitor.to_frame(author.contact_box), self.monitor.frame_size, img)
         cv2.rectangle(img, (b.x1, b.y1), (b.x2, b.y2), (0, 165, 255), 3)
         return self.store.save_jpeg(folder, "auteur.jpg", img)
 

@@ -193,7 +193,8 @@ def match_vehicle(
     if len(exact_rt) == 1 and exact_rt[0] is best and not contradicted and not order_against:
         return Verdict("identifié", best, matches)
     second = matches[1].score if len(matches) > 1 else -math.inf
-    if not contradicted and best.score - second >= MARGIN:
+    weak = contradicted or order_against or best.evidence["aller_retour"] == "✗"
+    if not weak and best.score - second >= MARGIN:
         return Verdict("probable", best, matches)
     return Verdict("incertain", best, matches)
 

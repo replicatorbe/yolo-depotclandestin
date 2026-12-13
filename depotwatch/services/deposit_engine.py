@@ -27,6 +27,19 @@ from depotwatch.services.scene_monitor import SceneMonitor
 from depotwatch.services.verifier import Probe, SceneHistory, Verification, crop_for, verify_candidate
 
 MATCH_IOU = 0.3
+
+
+def same_content(a: np.ndarray, b: np.ndarray) -> bool:
+    """Même contenu malgré un changement d'éclairage (corrélation de texture), ou même niveau si uniforme."""
+    if a.shape != b.shape or a.size == 0:
+        return False
+    a, b = a.astype(np.float32), b.astype(np.float32)
+    sa, sb = float(a.std()), float(b.std())
+    if sa < 3 or sb < 3:
+        return sa < 3 and sb < 3 and abs(float(a.mean()) - float(b.mean())) < 40
+    return float(((a - a.mean()) * (b - b.mean())).mean() / (sa * sb)) >= 0.5
+
+
 OBJECT_PATCH_CHANGED = 0.5  # au-delà : l'objet n'est plus là
 OBJECT_PATCH_STABLE = 0.2  # en deçà : l'objet est toujours là
 PROBE_EVERY = timedelta(seconds=3)  # contrôle de stabilité d'un candidat
@@ -151,6 +164,7 @@ class DepositEngine:
             self.candidates.clear()
             self._missed.clear()
             self._probes.clear()
+            self._probe_due.clear()
             return res
         if self.state == SceneState.DEGRADED:  # retour à la normale : la scène a pu changer
             self._start_relearning(ts)
@@ -203,6 +217,7 @@ class DepositEngine:
             if cand.age(ts) >= self.rules.static_seconds and cand.presence_ratio >= self.rules.min_presence_ratio:
                 self.candidates.remove(cand)
                 self._missed.pop(cand.id, None)
+                self._probe_due.pop(cand.id, None)
                 check = self._verify(gray, cand, self._probes.pop(cand.id, None))
                 if check is not None and not check.ok:
                     self.monitor.absorb(gray, cand.bbox)  # rien de nouveau : la référence s'aligne
@@ -228,6 +243,7 @@ class DepositEngine:
         self.candidates.clear()
         self._missed.clear()
         self._probes.clear()
+        self._probe_due.clear()
 
     def _learn(self, gray: np.ndarray, ts: datetime, has_actor: bool, needed: float) -> bool:
         """(Ré)apprend la référence ; vrai quand l'image est restée stable `needed` secondes.
@@ -252,8 +268,14 @@ class DepositEngine:
         timeout = (ts - self._learn_start).total_seconds() >= self.rules.relearn_max_seconds
         if not (stable or (timeout and self.monitor.has_reference)):
             return False
-        for a in self.active.values():  # l'apparence des dépôts change aussi : on la réapprend
-            a.patch = gray[a.bbox.y1 : a.bbox.y2, a.bbox.x1 : a.bbox.x2].copy()
+        for a in self.active.values():
+            cur = gray[a.bbox.y1 : a.bbox.y2, a.bbox.x1 : a.bbox.x2].copy()
+            if a.patch is not None and not same_content(cur, a.patch):
+                # le contenu n'est plus le même (objet enlevé pendant la coupure ou la perturbation) : on garde
+                # l'ancienne apparence pour que l'enlèvement soit constaté
+                a.absent_since = a.absent_since or ts
+                continue
+            a.patch = cur  # même objet, autre éclairage : on réapprend son apparence
             a.absent_since = None
         self._learn_start = self._stable_since = None
         return True
@@ -300,7 +322,9 @@ class DepositEngine:
 
     def _visit_for(self, cand: Candidate) -> Visit | None:
         visits = list(self.past_visits) + ([self.visit] if self.visit else [])
-        before = [v for v in visits if v.start <= cand.first_seen]
+        # un passage ne compte que s'il s'est terminé peu avant l'apparition (sinon : objet sans passage connu)
+        max_gap = timedelta(seconds=self.rules.visit_gap_s + self.rules.calm_seconds + self.rules.link_window_s)
+        before = [v for v in visits if v.start <= cand.first_seen and cand.first_seen - v.end <= max_gap]
         return before[-1] if before else None
 
     def _update_candidates(self, blobs: list[BBox], ts: datetime, dt: float) -> None:
