@@ -39,7 +39,17 @@ def test_similarity_low_when_object_added():
 def test_similarity_uniform_patches():
     flat = np.full((360, 640), 20, np.float32)
     assert similarity(flat, flat + 2, BOX) > 0.9
-    assert similarity(flat, flat + 120, BOX) < 0.5
+    assert similarity(flat, flat + 120, BOX) > 0.9  # éclairage différent, contenu identique
+    obj = flat.copy()
+    obj[BOX.y1 : BOX.y2, BOX.x1 : BOX.x2] = 140
+    assert similarity(obj, flat, BOX) < 0.1
+
+
+def test_similarity_object_added_to_existing_pile():
+    pile = gray(with_rect(background(), (BOX.x1, BOX.y1, BOX.x2, BOX.y2), 40))
+    more = pile.copy()
+    more[BOX.y1 : BOX.y2, BOX.x1 : (BOX.x1 + BOX.x2) // 2] = 200  # objet clair posé sur le tas
+    assert similarity(more, pile, BOX) < 0.6
 
 
 def test_edge_ratio_object_vs_ghost():

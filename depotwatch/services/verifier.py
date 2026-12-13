@@ -66,16 +66,32 @@ def _crop(img: np.ndarray, box: BBox, ratio: float) -> np.ndarray:
 
 
 def similarity(cur: np.ndarray, other: np.ndarray, box: BBox) -> float:
-    """Ressemblance de la région (boîte agrandie) entre deux images, dans [-1, 1]."""
-    a, b = _crop(cur, box, CONTEXT), _crop(other, box, CONTEXT)
+    """Part des pixels de la région restés identiques entre deux images, dans [0, 1].
+
+    L'éclairage peut différer (autre heure, infrarouge) : gain et décalage sont estimés sur le
+    pourtour de la région (sol voisin, supposé inchangé) puis appliqués avant la comparaison.
+    On compare donc le contenu de la région elle-même, sans que le décor alentour ne dilue
+    la différence (un objet ajouté sur un tas existant reste visible).
+    """
+    h, w = cur.shape[:2]
+    m = max(4, int(max(box.width, box.height) * CONTEXT))
+    outer = box.expand(m, w, h)
+    a = cur[outer.y1 : outer.y2, outer.x1 : outer.x2].astype(np.float32)
+    b = other[outer.y1 : outer.y2, outer.x1 : outer.x2].astype(np.float32)
     if a.shape != b.shape or a.size == 0:
         return 0.0
-    sa, sb = float(a.std()), float(b.std())
-    if sa < FLAT_STD or sb < FLAT_STD:
-        if sa < FLAT_STD and sb < FLAT_STD:
-            return 1.0 - min(1.0, abs(float(a.mean()) - float(b.mean())) / 64.0)
+    inner = np.zeros(a.shape, dtype=bool)
+    inner[box.y1 - outer.y1 : box.y2 - outer.y1, box.x1 - outer.x1 : box.x2 - outer.x1] = True
+    ring = ~inner
+    if not inner.any():
         return 0.0
-    return float(((a - a.mean()) * (b - b.mean())).mean() / (sa * sb))
+    if ring.any() and float(b[ring].std()) >= FLAT_STD and float(a[ring].std()) >= FLAT_STD:
+        gain = float(np.clip(a[ring].std() / b[ring].std(), 0.5, 2.0))
+    else:
+        gain = 1.0
+    offset = float(a[ring].mean() - gain * b[ring].mean()) if ring.any() else 0.0
+    changed = np.abs(a[inner] - (gain * b[inner] + offset)) > EDGE_DIFF
+    return 1.0 - float(changed.mean())
 
 
 def _edges(img: np.ndarray) -> np.ndarray:
