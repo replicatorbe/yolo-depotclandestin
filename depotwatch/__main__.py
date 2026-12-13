@@ -105,6 +105,46 @@ def cmd_export_dataset(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_evaluate(args: argparse.Namespace) -> int:
+    import json
+
+    from depotwatch.config import DetectorConfig
+    from depotwatch.evaluation import run_manifest
+    from depotwatch.services.detector import NullDetector, YoloDetector
+
+    if args.no_detector:
+        detector = NullDetector()
+    else:
+        try:
+            d = load_config(args.config).detector
+        except FileNotFoundError:
+            d = DetectorConfig()
+        detector = YoloDetector(d.model, d.device, d.confidence, d.imgsz, d.object_model)
+
+    def progress(i, n, res):
+        m = res.metrics
+        print(f"[{i}/{n}] {res.item.video.name} : trouvés {m.tp}, manqués {m.fn}, fausses alertes {m.fp}", flush=True)
+
+    report = run_manifest(Path(args.manifest), detector, progress=None if args.quiet else progress)
+    print(report.text())
+    if args.json:
+        Path(args.json).write_text(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
+        print(f"rapport JSON : {args.json}")
+    return 0
+
+
+def cmd_mivia_manifest(args: argparse.Namespace) -> int:
+    from depotwatch.datasets.mivia import load_index, to_manifest
+
+    videos = load_index(Path(args.root))
+    if args.only:
+        videos = [v for v in videos if v.kind in args.only.split(",")]
+    out = to_manifest(videos, Path(args.out), freeze_s=args.freeze, limit=args.limit)
+    pos = sum(v.positive for v in videos[: args.limit or None])
+    print(f"{min(len(videos), args.limit or len(videos))} vidéo(s) ({pos} avec dépôt) → {out}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="depotwatch", description="Détection de dépôts clandestins")
     p.add_argument("-c", "--config", help="fichier YAML (défaut : config/config.yaml ou $DEPOTWATCH_CONFIG)")
@@ -133,6 +173,21 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--default-class", default="garbage_bag", help="classe d'un vrai dépôt sans étiquette")
     e.add_argument("--merge-with", help="data.yaml de la banque publique : écrit datasets/combined.yaml")
     e.set_defaults(func=cmd_export_dataset)
+
+    ev = sub.add_parser("evaluate", help="mesurer la fiabilité sur des vidéos de référence annotées")
+    ev.add_argument("manifest", help="manifeste YAML (voir README)")
+    ev.add_argument("--json", help="écrire le rapport JSON dans ce fichier")
+    ev.add_argument("--no-detector", action="store_true")
+    ev.add_argument("-q", "--quiet", action="store_true")
+    ev.set_defaults(func=cmd_evaluate)
+
+    mm = sub.add_parser("mivia-manifest", help="manifeste d'évaluation à partir du jeu Mivia-IWDD-500")
+    mm.add_argument("root", help="dossier contenant labels/ et videos/")
+    mm.add_argument("--out", default="datasets/mivia/manifest.yaml")
+    mm.add_argument("--freeze", type=float, default=60, help="prolongation de la dernière image (s)")
+    mm.add_argument("--limit", type=int, default=None)
+    mm.add_argument("--only", help="types retenus, ex. static,normal")
+    mm.set_defaults(func=cmd_mivia_manifest)
 
     args = p.parse_args(argv)
     _setup_logging(args.verbose)

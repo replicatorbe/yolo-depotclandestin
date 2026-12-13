@@ -120,10 +120,22 @@ class FileSource:
     permet de rejouer plus vite que le temps réel (`speed=0` : aussi vite que possible).
     """
 
-    def __init__(self, path: str, start: datetime | None = None, speed: float = 0.0):
+    def __init__(
+        self,
+        path: str,
+        start: datetime | None = None,
+        speed: float = 0.0,
+        freeze_s: float = 0.0,
+        fps: float | None = None,
+    ):
+        """`freeze_s` : la dernière image est répétée (objet resté au sol après la fin d'un clip court) ;
+        `fps` : cadence réelle de la vidéo si le fichier en annonce une fausse (export de VMS)."""
         self.path = path
         self.start_ts = start or datetime.now().astimezone()
         self.speed = speed
+        self.freeze_s = freeze_s
+        self.forced_fps = fps
+        self.duration_s = 0.0
         self.online = True
         self.last_error: str | None = None
         self.frames_read = 0
@@ -141,9 +153,10 @@ class FileSource:
             self.online = False
             self.last_error = f"fichier illisible : {self.path}"
             raise FileNotFoundError(self.last_error)
-        src_fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+        src_fps = self.forced_fps or cap.get(cv2.CAP_PROP_FPS) or 25.0
         step = max(1, round(src_fps / fps))
         idx = 0
+        last: tuple[np.ndarray, float] | None = None
         t_wall = time.monotonic()
         try:
             while not self._stop.is_set():
@@ -158,7 +171,15 @@ class FileSource:
                         if wait > 0:
                             self._stop.wait(wait)
                     yield Frame(img, self.start_ts + timedelta(seconds=video_s))
+                    last = (img, video_s)
                 idx += 1
+            self.duration_s = idx / src_fps
+            if self.freeze_s > 0 and last is not None and not self._stop.is_set():
+                img, t0 = last
+                for k in range(1, int(self.freeze_s * fps) + 1):
+                    self.frames_read += 1
+                    yield Frame(img, self.start_ts + timedelta(seconds=t0 + k / fps))
+                self.duration_s += self.freeze_s
         finally:
             cap.release()
             self.online = False

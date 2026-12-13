@@ -185,3 +185,21 @@ def test_camera_event_sent_only_when_enabled():
     assert on.notify_camera_event("cam1", "Bulle", "degraded", "image floue ou voilée") == {"webhook": True}
     assert received[0]["event"] == "camera.degraded" and "voilée" in received[0]["text"]
     srv.server_close()
+
+
+def test_file_source_freeze_and_forced_fps(tmp_path):
+    import cv2
+
+    from depotwatch.services.video_source import FileSource
+    from tests.conftest import background
+
+    path = tmp_path / "v.mp4"
+    w = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 10, (640, 360))
+    for _ in range(20):  # 2 s à 10 i/s
+        w.write(background())
+    w.release()
+    start = datetime(2026, 1, 1).astimezone()
+    frames = list(FileSource(str(path), start=start, freeze_s=3).frames(2))
+    assert (frames[-1].ts - start).total_seconds() >= 4.4  # 2 s de vidéo + 3 s de gel
+    slow = list(FileSource(str(path), start=start, fps=5).frames(2))  # la vidéo dure 4 s en réalité
+    assert 3.4 <= (slow[-1].ts - start).total_seconds() < 4.1
