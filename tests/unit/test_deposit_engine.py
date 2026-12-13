@@ -14,12 +14,13 @@ PERSON_BOX = (90, 120, 150, 300)
 class Sim:
     """Petit simulateur : rejoue des images et des détections dans le moteur."""
 
-    def __init__(self, zones, rules):
+    def __init__(self, zones, rules, verification=None):
         self.monitor = SceneMonitor(zones, rules, W, H)
-        self.engine = DepositEngine(self.monitor, rules)
+        self.engine = DepositEngine(self.monitor, rules, verification)
         self.t = T0
         self.confirmed = []
         self.removed = []
+        self.rejected = []
         self.states = []
 
     def run(self, frame, seconds, detections=()):
@@ -31,6 +32,7 @@ class Sim:
                 self.confirmed.append(ev)
                 self.engine.add_active(len(self.confirmed), ev.candidate.bbox, gray)
             self.removed += res.removed
+            self.rejected += res.rejected
         self.t += timedelta(seconds=seconds)
         return self
 
@@ -132,3 +134,95 @@ def test_no_decision_while_unloading_vehicle_stays(zones, rules):
     assert sim.states[-1] == SceneState.OCCUPIED
     sim.run(with_rect(bg, OBJ, 230), 80)  # le véhicule repart, l'objet reste
     assert len(sim.confirmed) == 1
+
+
+# --- 002 : réapprentissage stable et vérification avant confirmation ----------------------
+
+STICK = (60, 200, 70, 260)
+
+
+def headlights(bg):
+    """Phares : toute l'image éclaircie, un piquet très éclairé."""
+    lit = np.clip(bg.astype(np.int16) + 80, 0, 255).astype(np.uint8)
+    return with_rect(lit, STICK, 250)
+
+
+def test_headlights_do_not_create_a_ghost_deposit(zones, rules, verification):
+    bg = background()
+    sim = Sim(zones, rules, verification).run(bg, 30)
+    sim.run(headlights(bg), 1)  # phares
+    sim.run(with_rect(bg, STICK, 250), 1)  # seul le piquet est encore éclairé
+    sim.run(bg, 150)
+    assert sim.confirmed == []
+    assert SceneState.RELEARNING in sim.states
+
+
+def test_headlights_without_verification_relearn_alone_suffices(zones, rules):
+    bg = background()
+    sim = Sim(zones, rules, None).run(bg, 30)
+    sim.run(headlights(bg), 1)
+    sim.run(with_rect(bg, STICK, 250), 1)
+    sim.run(bg, 150)
+    assert sim.confirmed == []
+
+
+def test_deposit_still_detected_after_relearning(zones, rules, verification):
+    bg, dirty = background(), with_rect(background(), OBJ, 230)
+    sim = Sim(zones, rules, verification).run(bg, 30)
+    sim.run(headlights(bg), 2)
+    sim.run(bg, 20)
+    assert sim.states[-1] == SceneState.CALM
+    sim.run(dirty, 90)
+    assert len(sim.confirmed) == 1
+
+
+def test_stream_gap_triggers_relearning(zones, rules, verification):
+    bg = background()
+    changed = bg.copy()
+    for x in (80, 200, 320):  # changement partiel (aube) sous le seuil global
+        changed = with_rect(changed, (x, 200, x + 40, 240), 200)
+    sim = Sim(zones, rules, verification).run(bg, 30)
+    sim.t += timedelta(minutes=10)  # coupure du flux
+    sim.run(changed, 1)
+    assert sim.states[-1] == SceneState.RELEARNING
+    sim.run(changed, 150)
+    assert sim.confirmed == []
+
+
+def test_relearning_keeps_active_deposits(zones, rules, verification):
+    bg, dirty = background(), with_rect(background(), OBJ, 230)
+    sim = Sim(zones, rules, verification).run(bg, 30)
+    sim.run(dirty, 90)
+    assert len(sim.confirmed) == 1
+    sim.run(headlights(dirty), 2)
+    sim.run(dirty, 60)
+    assert len(sim.confirmed) == 1 and sim.removed == []
+    assert 1 in sim.engine.active
+
+
+def test_ghost_from_reference_is_rejected_and_absorbed(zones, rules, verification):
+    bg, dirty = background(), with_rect(background(), OBJ, 230)
+    sim = Sim(zones, rules, verification).run(dirty, 30)  # la référence contient l'objet
+    sim.run(bg, 100)  # l'objet n'est plus là : fantôme
+    assert sim.confirmed == []
+    assert any(r.reason == "ghost" for r in sim.rejected)
+    sim.run(bg, 100)
+    assert sim.confirmed == []
+    assert len(sim.rejected) == 1  # absorbé : pas de rejet répété
+
+
+def test_ghost_confirmed_without_verification_documents_the_cause(zones, rules):
+    bg, dirty = background(), with_rect(background(), OBJ, 230)
+    sim = Sim(zones, rules, None).run(dirty, 30)
+    sim.run(bg, 100)
+    assert len(sim.confirmed) == 1  # comportement d'origine : fausse alerte
+
+
+def test_region_matching_history_is_rejected(zones, rules, verification):
+    bg = background()
+    sim = Sim(zones, rules, verification).run(bg, 120)
+    x1, y1, x2, y2 = OBJ
+    sim.monitor.reference[y1:y2, x1:x2] = 140  # référence corrompue localement, sans contour net
+    sim.run(bg, 100)
+    assert sim.confirmed == []
+    assert any(r.reason == "already_there" for r in sim.rejected)

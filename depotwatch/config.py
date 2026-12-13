@@ -43,6 +43,11 @@ class RulesConfig(BaseModel):
     min_presence_ratio: float = Field(0.7, gt=0, le=1)
     background_alpha: float = Field(0.02, gt=0, lt=1, description="vitesse d'adaptation de la référence")
     warmup_seconds: float = Field(5, ge=0, description="durée d'apprentissage initiale de la référence")
+    relearn_seconds: float = Field(
+        20, ge=0, description="après un changement global ou une coupure : image stable exigée avant de reprendre"
+    )
+    relearn_max_seconds: float = Field(180, gt=0, description="réapprentissage : délai maximal avant de reprendre")
+    max_frame_gap_s: float = Field(30, gt=0, description="coupure du flux au-delà de laquelle on réapprend")
     actor_margin_ratio: float = Field(0.15, ge=0, le=1, description="élargissement de la zone pour les acteurs")
     buffer_minutes: float = Field(15, gt=0, le=120)
     buffer_fps: float = Field(1, gt=0, le=5)
@@ -119,6 +124,20 @@ class NotificationsConfig(BaseModel):
     tcp: TcpConfig = TcpConfig()
 
 
+class VerificationConfig(BaseModel):
+    """Vérifications avant confirmation d'un dépôt (correspondance d'image, contour, modèle)."""
+
+    enabled: bool = True
+    history_interval_s: float = Field(60, gt=0, description="intervalle entre deux instantanés de la scène")
+    history_minutes: float = Field(30, gt=0, le=240, description="profondeur de l'historique (en mémoire)")
+    history_guard_s: float = Field(20, ge=0, description="instantanés ignorés juste avant l'apparition")
+    match_similarity: float = Field(0.75, gt=0, le=1, description="au-delà : la région était déjà ainsi avant")
+    ghost_ratio: float = Field(1.5, gt=1, description="contour plus marqué dans la référence : fantôme")
+    unrecognized: Literal["review", "alert", "ignore"] = Field(
+        "review", description="objet non reconnu par le modèle : à vérifier, alerte ou ignoré"
+    )
+
+
 class AppConfig(BaseModel):
     data_dir: Path = Path("./data")
     timezone: str = "Europe/Brussels"
@@ -126,6 +145,7 @@ class AppConfig(BaseModel):
     detector: DetectorConfig = DetectorConfig()
     web: WebConfig = WebConfig()
     notifications: NotificationsConfig = NotificationsConfig()
+    verification: VerificationConfig = VerificationConfig()
     cameras: list[CameraConfig] = Field(min_length=1)
 
     @model_validator(mode="after")

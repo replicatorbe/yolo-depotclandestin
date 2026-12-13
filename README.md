@@ -18,13 +18,22 @@ Un dépôt n'est pas reconnu par sa forme (les objets sont trop variés) mais pa
    et « je laisse un sac »). Un véhicule arrivé avec une personne garde la scène « occupée » tant qu'il reste (on décharge souvent à l'abri du coffre) ; un véhicule simplement garé est ignoré.
 3. **Objets en observation** : une fois la scène calme, toute région nouvelle dans la zone au
    sol devient un candidat.
-4. **Confirmation** : un candidat présent au même endroit pendant `static_seconds` (5 min par
-   défaut) devient un **dépôt confirmé**. Un changement d'éclairage global (lampadaires, bascule
-   infrarouge) remet la référence à zéro sans alerte.
-5. **Preuves** : image avant le passage, image après, image du passage (personne/véhicule),
+4. **Vérification par correspondance d'image** : un candidat présent au même endroit pendant
+   `static_seconds` (5 min par défaut) est comparé
+   - aux **instantanés de la scène** pris avant son apparition : si la région était déjà ainsi,
+     rien n'a été déposé ;
+   - au **contour** de la région : un objet réel a ses bords dans l'image actuelle ; un
+     « fantôme » (référence apprise sous des phares, objet reparti) les a dans la référence.
+   Un candidat qui échoue est intégré à la référence, sans alerte.
+5. **Avis de la banque d'images** : la région est soumise au modèle (spécialisé « dépôts » s'il
+   est configuré). Objet reconnu → **dépôt confirmé** et notification ; rien de reconnu → dépôt
+   **incertain, à vérifier** (visible dans l'interface, sans notification par défaut).
+   Un changement d'éclairage global (phares, lampadaires, bascule infrarouge) ou une coupure du
+   flux fait passer en **réapprentissage** : la référence n'est fixée qu'une fois l'image stable.
+6. **Preuves** : image avant le passage, image après, image du passage (personne/véhicule),
    image annotée, séquence MP4 du passage. Le type d'objet est estimé si possible (« valise »,
    « pneu »…).
-6. **Suivi** : quand l'objet disparaît, l'alerte passe automatiquement à « enlevé ».
+7. **Suivi** : quand l'objet disparaît, l'alerte passe automatiquement à « enlevé ».
 
 ```
 RTSP ──► VideoSource ──► CameraController ──► Detector (YOLO) ─┐
@@ -86,6 +95,11 @@ uv run depotwatch replay cam1 video.mp4 # rejoue une vidéo (réglages, essais)
 | `calm_seconds` | 8 | délai sans personne avant d'analyser la scène |
 | `parked_vehicle_s` | 300 | un véhicule arrivé avec une personne garde la scène « occupée » tant qu'il reste (la personne qui décharge est souvent masquée) |
 | `clear_seconds` | 60 | absence de l'objet avant de le déclarer « enlevé » |
+| `relearn_seconds` | 20 | après un changement global ou une coupure : durée d'image stable exigée avant de reprendre |
+| `max_frame_gap_s` | 30 | coupure du flux au-delà de laquelle la référence est réapprise |
+
+Vérification (`verification`) : `match_similarity` (0,75), `ghost_ratio` (1,5), `history_minutes` (30),
+`unrecognized` (`review` | `alert` | `ignore`). Chaque dépôt garde le résumé de sa vérification dans sa fiche.
 
 ## Interface web
 
@@ -121,6 +135,16 @@ python scripts/train.py --data datasets/depots/data.yaml --epochs 50
 ```
 
 Puis `detector.object_model: models/depots.pt` dans la configuration.
+
+**Boucle d'amélioration avec les cas réels** : qualifier les alertes dans l'interface (*Vrai dépôt*
+/ *Fausse alerte*), puis
+
+```bash
+depotwatch export-dataset --merge-with datasets/depots/data.yaml   # écrit datasets/local + datasets/combined.yaml
+python scripts/train.py --data datasets/combined.yaml --epochs 50
+```
+
+Les vrais dépôts deviennent des exemples positifs, les fausses alertes des images de fond.
 
 Sources publiques utilisables :
 

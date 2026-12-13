@@ -4,7 +4,10 @@ Cycle :
 1. apprentissage de la référence (scène sans personne) ;
 2. scène « occupée » tant qu'une personne est près de la zone : aucune décision ;
 3. scène « calme » : les régions apparues deviennent des candidats ; un candidat présent
-   au même endroit pendant `static_seconds` devient un dépôt confirmé ;
+   au même endroit pendant `static_seconds` est vérifié (correspondance d'image avec
+   l'historique, test « fantôme ») puis devient un dépôt confirmé ;
+   un changement global (phares, éclairage, jour/nuit) ou une coupure du flux fait passer en
+   « réapprentissage » : la référence n'est fixée qu'une fois l'image stable ;
 4. un dépôt confirmé est surveillé : s'il disparaît pendant `clear_seconds`, il est « enlevé ».
 """
 
@@ -12,14 +15,15 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 
 import numpy as np
 
-from depotwatch.config import RulesConfig
+from depotwatch.config import RulesConfig, VerificationConfig
 from depotwatch.models.domain import BBox, Candidate, Detection, DetectionKind, Visit
 from depotwatch.services.scene_monitor import SceneMonitor
+from depotwatch.services.verifier import SceneHistory, Verification, verify_candidate
 
 MATCH_IOU = 0.3
 OBJECT_PATCH_CHANGED = 0.5  # au-delà : l'objet n'est plus là
@@ -28,6 +32,7 @@ OBJECT_PATCH_STABLE = 0.2  # en deçà : l'objet est toujours là
 
 class SceneState(StrEnum):
     WARMING_UP = "warming_up"
+    RELEARNING = "relearning"
     CALM = "calm"
     OCCUPIED = "occupied"
     OFFLINE = "offline"
@@ -35,6 +40,7 @@ class SceneState(StrEnum):
 
 SCENE_STATE_LABELS = {
     SceneState.WARMING_UP: "apprentissage",
+    SceneState.RELEARNING: "réapprentissage",
     SceneState.CALM: "calme",
     SceneState.OCCUPIED: "occupée",
     SceneState.OFFLINE: "hors ligne",
@@ -47,6 +53,18 @@ class ConfirmedEvent:
     visit: Visit | None
     area_ratio: float
     ts: datetime
+    verification: Verification | None = None
+
+
+@dataclass(slots=True)
+class RejectedEvent:
+    candidate: Candidate
+    verification: Verification
+    ts: datetime
+
+    @property
+    def reason(self) -> str:
+        return self.verification.reason
 
 
 @dataclass(slots=True)
@@ -62,22 +80,30 @@ class StepResult:
     state: SceneState
     confirmed: list[ConfirmedEvent] = field(default_factory=list)
     removed: list[int] = field(default_factory=list)
+    rejected: list[RejectedEvent] = field(default_factory=list)
     rebaselined: bool = False
     actors: list[Detection] = field(default_factory=list)
     blobs: list[BBox] = field(default_factory=list)
 
 
 class DepositEngine:
-    def __init__(self, monitor: SceneMonitor, rules: RulesConfig):
+    def __init__(self, monitor: SceneMonitor, rules: RulesConfig, verification: VerificationConfig | None = None):
         self.monitor = monitor
         self.rules = rules
+        self.verification = verification if verification is not None and verification.enabled else None
+        self.history = (
+            SceneHistory(self.verification.history_interval_s, self.verification.history_minutes * 60)
+            if self.verification
+            else None
+        )
         self.candidates: list[Candidate] = []
         self.active: dict[int, ActiveDeposit] = {}
         self.visit: Visit | None = None
         self.past_visits: deque[Visit] = deque(maxlen=50)
         self.state = SceneState.WARMING_UP
         self._next_id = 1
-        self._warm_start: datetime | None = None
+        self._learn_start: datetime | None = None
+        self._stable_since: datetime | None = None
         self._last_person: datetime | None = None
         self._last_step: datetime | None = None
         self._missed: dict[int, float] = {}
@@ -95,8 +121,8 @@ class DepositEngine:
 
     def step(self, gray: np.ndarray, ts: datetime, detections: list[Detection]) -> StepResult:
         """`detections` en coordonnées d'analyse."""
-        dt = (ts - self._last_step).total_seconds() if self._last_step else 0.0
-        dt = min(max(dt, 0.0), 10.0)
+        gap = (ts - self._last_step).total_seconds() if self._last_step else 0.0
+        dt = min(max(gap, 0.0), 10.0)
         self._last_step = ts
 
         actors = [d for d in detections if d.is_actor and self.monitor.overlaps_actor_zone(d.bbox)]
@@ -108,9 +134,14 @@ class DepositEngine:
 
         res = StepResult(self.state, actors=actors)
 
-        # 1. apprentissage
-        if not self.monitor.has_reference or self.state == SceneState.WARMING_UP:
-            self.state = res.state = self._warm_up(gray, ts, bool(actors))
+        # 1. apprentissage initial, ou réapprentissage après une coupure du flux
+        if gap > self.rules.max_frame_gap_s and self.state not in (SceneState.WARMING_UP, SceneState.RELEARNING):
+            self._start_relearning(ts)
+        if not self.monitor.has_reference or self.state in (SceneState.WARMING_UP, SceneState.RELEARNING):
+            needed = self.rules.warmup_seconds if self.state == SceneState.WARMING_UP else self.rules.relearn_seconds
+            if self._learn(gray, ts, bool(actors), needed):
+                self.state = SceneState.CALM
+            res.state = self.state
             return res
 
         # 2. occupée : personne visible ou vue récemment, ou véhicule venu avec une personne
@@ -135,12 +166,10 @@ class DepositEngine:
         change = self.monitor.detect_changes(gray, ignore=vehicle_boxes + active_boxes)
 
         if change.global_change:
-            self.monitor.set_reference(gray)
-            self.candidates.clear()
-            self._missed.clear()
-            for a in self.active.values():  # l'apparence des dépôts change aussi : on la réapprend
-                a.patch = gray[a.bbox.y1 : a.bbox.y2, a.bbox.x1 : a.bbox.x2].copy()
-                a.absent_since = None
+            # phares, éclairage public, bascule jour/nuit : on n'apprend pas sur une image passagère
+            self._start_relearning(ts)
+            self._learn(gray, ts, False, self.rules.relearn_seconds)
+            res.state = self.state
             res.rebaselined = True
             return res
 
@@ -152,31 +181,65 @@ class DepositEngine:
             if cand.age(ts) >= self.rules.static_seconds and cand.presence_ratio >= self.rules.min_presence_ratio:
                 self.candidates.remove(cand)
                 self._missed.pop(cand.id, None)
+                check = self._verify(gray, cand)
+                if check is not None and not check.ok:
+                    self.monitor.absorb(gray, cand.bbox)  # rien de nouveau : la référence s'aligne
+                    res.rejected.append(RejectedEvent(cand, check, ts))
+                    continue
                 res.confirmed.append(
-                    ConfirmedEvent(cand, self._visit_for(cand), cand.bbox.area / self.monitor.zone_area, ts)
+                    ConfirmedEvent(cand, self._visit_for(cand), cand.bbox.area / self.monitor.zone_area, ts, check)
                 )
 
         protect = [c.bbox.expand(6, w, h) for c in self.candidates] + active_boxes + vehicle_boxes
         protect += [e.candidate.bbox.expand(6, w, h) for e in res.confirmed]
         self.monitor.blend_reference(gray, self.rules.background_alpha, protect)
+        if self.history is not None:
+            self.history.maybe_add(gray, ts)
         return res
 
     # -- interne --------------------------------------------------------------
-    def _warm_up(self, gray: np.ndarray, ts: datetime, has_actor: bool) -> SceneState:
+    def _start_relearning(self, ts: datetime) -> None:
+        self.state = SceneState.RELEARNING
+        self._learn_start = ts
+        self._stable_since = None
+        self.candidates.clear()
+        self._missed.clear()
+
+    def _learn(self, gray: np.ndarray, ts: datetime, has_actor: bool, needed: float) -> bool:
+        """(Ré)apprend la référence ; vrai quand l'image est restée stable `needed` secondes.
+
+        Le chronomètre repart si un acteur est présent ou si l'image s'écarte encore nettement
+        de la référence en construction (phares qui passent, caméra qui bascule jour/nuit).
+        Au-delà de `relearn_max_seconds`, on reprend quand même pour ne pas rester aveugle.
+        """
+        if self._learn_start is None:
+            self._learn_start = ts
         if has_actor:
-            self._warm_start = None
-            return SceneState.WARMING_UP
-        if self._warm_start is None or not self.monitor.has_reference:
-            self._warm_start = ts
+            self._stable_since = None
+        elif self._stable_since is None or not self.monitor.has_reference:
             self.monitor.set_reference(gray)
+            self._stable_since = ts
+        elif self.monitor.changed_ratio(gray) > self.rules.global_change_ratio / 2:
+            self.monitor.set_reference(gray)
+            self._stable_since = ts
         else:
             self.monitor.blend_reference(gray, 0.2)
-        if (ts - self._warm_start).total_seconds() >= self.rules.warmup_seconds:
-            for a in self.active.values():
-                if a.patch is None:
-                    a.patch = gray[a.bbox.y1 : a.bbox.y2, a.bbox.x1 : a.bbox.x2].copy()
-            return SceneState.CALM
-        return SceneState.WARMING_UP
+        stable = self._stable_since is not None and (ts - self._stable_since).total_seconds() >= needed
+        timeout = (ts - self._learn_start).total_seconds() >= self.rules.relearn_max_seconds
+        if not (stable or (timeout and self.monitor.has_reference)):
+            return False
+        for a in self.active.values():  # l'apparence des dépôts change aussi : on la réapprend
+            a.patch = gray[a.bbox.y1 : a.bbox.y2, a.bbox.x1 : a.bbox.x2].copy()
+            a.absent_since = None
+        self._learn_start = self._stable_since = None
+        return True
+
+    def _verify(self, gray: np.ndarray, cand: Candidate) -> Verification | None:
+        if self.verification is None or self.history is None or self.monitor.reference is None:
+            return None
+        guard = timedelta(seconds=self.verification.history_guard_s)
+        snaps = self.history.before(cand.first_seen - guard)
+        return verify_candidate(gray, self.monitor.reference, cand.bbox, snaps, self.verification)
 
     def _track_visit(self, actors: list[Detection], ts: datetime) -> None:
         if actors:

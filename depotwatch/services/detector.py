@@ -39,6 +39,19 @@ OBJECT_LABELS = {
     "book",
 }
 
+# Classes du modèle spécialisé « dépôts » (scripts/prepare_dataset.py). « waste_container » (la
+# poubelle publique elle-même) n'en fait pas partie : ce n'est pas un dépôt.
+DEPOSIT_MODEL_LABELS = {
+    "tire",
+    "plastic_bag",
+    "box",
+    "furniture",
+    "mattress",
+    "appliance",
+    "garbage_bag",
+    "cardboard",
+}
+
 LABELS_FR = {
     "person": "personne",
     "bicycle": "vélo",
@@ -90,7 +103,7 @@ def classify_label(label: str) -> DetectionKind:
         return DetectionKind.PERSON
     if label in VEHICLE_LABELS:
         return DetectionKind.VEHICLE
-    if label in OBJECT_LABELS:
+    if label in OBJECT_LABELS or label in DEPOSIT_MODEL_LABELS:
         return DetectionKind.OBJECT
     return DetectionKind.OTHER
 
@@ -160,7 +173,7 @@ class YoloDetector:
         models = [m for m in (self._object_model, self._model) if m is not None]
         for model in models:
             for label, conf, _ in self._predict(model, crop, max(0.2, self._conf - 0.1)):
-                if classify_label(label) in (DetectionKind.PERSON, DetectionKind.VEHICLE):
+                if classify_label(label) != DetectionKind.OBJECT:
                     continue
                 if best[1] is None or conf > best[1]:
                     best = (label, conf)

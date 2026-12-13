@@ -14,7 +14,7 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS deposits (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     camera_id TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('confirmed','true_positive','false_positive','removed')),
+    status TEXT NOT NULL CHECK (status IN ('confirmed','to_review','true_positive','false_positive','removed')),
     appeared_at TEXT NOT NULL,
     confirmed_at TEXT NOT NULL,
     removed_at TEXT,
@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS deposits (
     visit_path TEXT,
     clip_path TEXT,
     note TEXT,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    verification TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_deposits_camera ON deposits(camera_id, confirmed_at);
 CREATE TABLE IF NOT EXISTS notifications (
@@ -62,6 +63,7 @@ _COLUMNS = (
     "clip_path",
     "note",
     "updated_at",
+    "verification",
 )
 
 
@@ -84,6 +86,24 @@ class DepositRepository:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.executescript(_SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Bases créées par une version antérieure : statut « to_review » et colonne « verification »."""
+        sql = self._conn.execute("SELECT sql FROM sqlite_master WHERE name='deposits'").fetchone()[0]
+        if "to_review" in sql:
+            return
+        cols = [r[1] for r in self._conn.execute("PRAGMA table_info(deposits)")]
+        keep = ",".join(c for c in ("id", *_COLUMNS) if c in cols)
+        self._conn.execute("PRAGMA foreign_keys = OFF")
+        create = _SCHEMA.split(";")[0].replace("TABLE IF NOT EXISTS deposits", "TABLE deposits_new")
+        with self._conn:
+            self._conn.execute(create)
+            self._conn.execute(f"INSERT INTO deposits_new ({keep}) SELECT {keep} FROM deposits")
+            self._conn.execute("DROP TABLE deposits")
+            self._conn.execute("ALTER TABLE deposits_new RENAME TO deposits")
+            self._conn.execute("CREATE INDEX IF NOT EXISTS idx_deposits_camera ON deposits(camera_id, confirmed_at)")
+        self._conn.execute("PRAGMA foreign_keys = ON")
 
     def close(self) -> None:
         with self._lock:
@@ -109,6 +129,7 @@ class DepositRepository:
             d.clip_path,
             d.note,
             _iso(d.updated_at),
+            d.verification,
         )
 
     @staticmethod
@@ -133,6 +154,7 @@ class DepositRepository:
             clip_path=row["clip_path"],
             note=row["note"],
             updated_at=_dt(row["updated_at"]),
+            verification=row["verification"],
         )
 
     def add(self, d: Deposit) -> Deposit:
@@ -174,7 +196,7 @@ class DepositRepository:
     def active_for_camera(self, camera_id: str) -> list[Deposit]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM deposits WHERE camera_id=? AND status IN ('confirmed','true_positive')",
+                "SELECT * FROM deposits WHERE camera_id=? AND status IN ('confirmed','to_review','true_positive')",
                 (camera_id,),
             ).fetchall()
         return [self._from_row(r) for r in rows]

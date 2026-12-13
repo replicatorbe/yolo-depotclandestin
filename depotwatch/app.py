@@ -39,7 +39,13 @@ class Application:
         sources = sources or {}
         self.cameras = {
             cam.id: CameraController(
-                cam, sources.get(cam.id) or LiveSource(cam.url), self.detector, self.repo, self.store, self.notifier
+                cam,
+                sources.get(cam.id) or LiveSource(cam.url),
+                self.detector,
+                self.repo,
+                self.store,
+                self.notifier,
+                cfg.verification,
             )
             for cam in cfg.cameras
         }

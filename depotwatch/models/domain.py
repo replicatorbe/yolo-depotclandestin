@@ -104,17 +104,22 @@ class Candidate:
 
 class DepositStatus(StrEnum):
     CONFIRMED = "confirmed"
+    TO_REVIEW = "to_review"
     TRUE_POSITIVE = "true_positive"
     FALSE_POSITIVE = "false_positive"
     REMOVED = "removed"
 
 
 STATUS_LABELS = {
-    DepositStatus.CONFIRMED: "À vérifier",
+    DepositStatus.CONFIRMED: "Dépôt détecté",
+    DepositStatus.TO_REVIEW: "Incertain (objet non reconnu)",
     DepositStatus.TRUE_POSITIVE: "Vrai dépôt",
     DepositStatus.FALSE_POSITIVE: "Fausse alerte",
     DepositStatus.REMOVED: "Enlevé",
 }
+
+
+ACTIVE_STATUSES = (DepositStatus.CONFIRMED, DepositStatus.TO_REVIEW, DepositStatus.TRUE_POSITIVE)
 
 
 @dataclass(slots=True)
@@ -138,6 +143,7 @@ class Deposit:
     visit_path: str | None = None
     clip_path: str | None = None
     note: str | None = None
+    verification: str | None = None
     extra: dict = field(default_factory=dict)
 
     @property
@@ -146,7 +152,7 @@ class Deposit:
 
     @property
     def is_active(self) -> bool:
-        return self.status in (DepositStatus.CONFIRMED, DepositStatus.TRUE_POSITIVE)
+        return self.status in ACTIVE_STATUSES
 
     def to_dict(self) -> dict:
         def iso(d: datetime | None) -> str | None:
@@ -172,5 +178,6 @@ class Deposit:
             "visit_path": self.visit_path,
             "clip_path": self.clip_path,
             "note": self.note,
+            "verification": self.verification,
             "updated_at": iso(self.updated_at),
         }

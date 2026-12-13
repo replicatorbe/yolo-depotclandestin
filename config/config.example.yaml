@@ -38,6 +38,14 @@ notifications:
     port: 1234
     message: "DEPOT_{camera_id}"
 
+verification:                 # contrôles avant de confirmer un dépôt
+  enabled: true
+  history_interval_s: 60      # un instantané de la scène calme par minute (en mémoire seulement)
+  history_minutes: 30
+  match_similarity: 0.75      # la région ressemble à ce qu'on voyait avant : pas un dépôt
+  ghost_ratio: 1.5            # contour plus net dans la référence que maintenant : « fantôme »
+  unrecognized: review        # objet non reconnu par le modèle : review (à vérifier) | alert | ignore
+
 cameras:
   - id: cam1
     name: Bulle à verre
@@ -58,4 +66,7 @@ cameras:
       parked_vehicle_s: 300     # véhicule venu avec quelqu'un : pas de décision tant qu'il reste
       candidate_timeout_s: 30
       clear_seconds: 60
+      relearn_seconds: 20       # après phares / éclairage / coupure : image stable exigée avant de reprendre
+      relearn_max_seconds: 180  # … mais pas plus longtemps (la caméra ne reste pas aveugle)
+      max_frame_gap_s: 30       # coupure du flux au-delà de laquelle la référence est réapprise
       buffer_minutes: 15

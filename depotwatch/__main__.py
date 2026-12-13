@@ -84,6 +84,27 @@ def cmd_check_camera(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_export_dataset(args: argparse.Namespace) -> int:
+    from depotwatch.dataset_export import export_deposits
+    from depotwatch.models.repository import DepositRepository
+
+    cfg = load_config(args.config)
+    repo = DepositRepository(cfg.db_path)
+    res = export_deposits(
+        repo,
+        cfg.evidence_dir,
+        Path(args.out),
+        default_class=args.default_class,
+        merge_with=Path(args.merge_with) if args.merge_with else None,
+    )
+    repo.close()
+    print(
+        f"{res.positives} vrai(s) dépôt(s), {res.negatives} fausse(s) alerte(s) exportés dans {args.out}"
+        f" ({res.skipped} sans image)"
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="depotwatch", description="Détection de dépôts clandestins")
     p.add_argument("-c", "--config", help="fichier YAML (défaut : config/config.yaml ou $DEPOTWATCH_CONFIG)")
@@ -106,6 +127,12 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("camera")
     c.add_argument("--seconds", type=float, default=5)
     c.set_defaults(func=cmd_check_camera)
+
+    e = sub.add_parser("export-dataset", help="verser les dépôts qualifiés dans la banque d'images (YOLO)")
+    e.add_argument("--out", default="datasets/local")
+    e.add_argument("--default-class", default="garbage_bag", help="classe d'un vrai dépôt sans étiquette")
+    e.add_argument("--merge-with", help="data.yaml de la banque publique : écrit datasets/combined.yaml")
+    e.set_defaults(func=cmd_export_dataset)
 
     args = p.parse_args(argv)
     _setup_logging(args.verbose)

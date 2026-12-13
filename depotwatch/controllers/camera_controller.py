@@ -12,11 +12,11 @@ from datetime import datetime, timedelta
 import cv2
 import numpy as np
 
-from depotwatch.config import CameraConfig
-from depotwatch.models.domain import BBox, Deposit, DepositStatus, Detection
+from depotwatch.config import CameraConfig, VerificationConfig
+from depotwatch.models.domain import BBox, Deposit, DepositStatus, Detection, DetectionKind
 from depotwatch.models.repository import DepositRepository
 from depotwatch.services.deposit_engine import SCENE_STATE_LABELS, DepositEngine, SceneState
-from depotwatch.services.detector import Detector, label_fr
+from depotwatch.services.detector import Detector, classify_label, label_fr
 from depotwatch.services.evidence import EvidenceStore
 from depotwatch.services.frame_buffer import FrameBuffer
 from depotwatch.services.notifier import Notifier
@@ -27,6 +27,13 @@ from depotwatch.views.renderer import render_deposit, render_live
 log = logging.getLogger(__name__)
 
 LIVE_MAX_WIDTH = 1280
+
+
+def decide_status(label: str | None, unrecognized: str) -> DepositStatus | None:
+    """Avis de la banque d'images : objet de dépôt reconnu → confirmé ; sinon selon le réglage."""
+    if label is not None and classify_label(label) == DetectionKind.OBJECT:
+        return DepositStatus.CONFIRMED
+    return {"review": DepositStatus.TO_REVIEW, "alert": DepositStatus.CONFIRMED, "ignore": None}[unrecognized]
 
 
 @dataclass(slots=True)
@@ -55,8 +62,10 @@ class CameraController:
         repo: DepositRepository,
         store: EvidenceStore,
         notifier: Notifier | None = None,
+        verification: VerificationConfig | None = None,
     ):
         self.cfg = cfg
+        self.verification = verification or VerificationConfig()
         self.source = source
         self.detector = detector
         self.repo = repo
@@ -123,7 +132,7 @@ class CameraController:
             return
         h, w = frame.shape[:2]
         self.monitor = SceneMonitor(self.cfg.zones, self.rules, w, h)
-        self.engine = DepositEngine(self.monitor, self.rules)
+        self.engine = DepositEngine(self.monitor, self.rules, self.verification)
         aw, ah = self.monitor.size
         for dep in self.repo.active_for_camera(self.cfg.id):
             if dep.id is not None:
@@ -155,7 +164,14 @@ class CameraController:
         self.state = result.state
 
         if result.rebaselined:
-            log.info("caméra %s : changement d'éclairage global, référence réapprise", self.cfg.id)
+            log.info("caméra %s : changement d'éclairage global, réapprentissage de la référence", self.cfg.id)
+        for rej in result.rejected:
+            log.info(
+                "caméra %s : candidat écarté (%s) : %s",
+                self.cfg.id,
+                rej.reason,
+                rej.verification.summary(),
+            )
         for ev in result.confirmed:
             self._on_confirmed(ev, image, gray)
         for dep_id in result.removed:
@@ -169,6 +185,14 @@ class CameraController:
         cand, visit = ev.candidate, ev.visit
         box_f = self.monitor.to_frame(cand.bbox)
         label, conf = self.detector.classify_region(image, box_f)
+        status = decide_status(label, self.verification.unrecognized)
+        checks = [ev.verification.summary()] if ev.verification else []
+        checks.append(f"modèle : {label_fr(label)} {conf:.2f}" if label else "modèle : objet non reconnu")
+        summary = " · ".join(checks)
+        if status is None:
+            self.monitor.absorb(gray, cand.bbox)
+            log.info("caméra %s : candidat ignoré (objet non reconnu) : %s", self.cfg.id, summary)
+            return
         appeared = visit.end if visit and visit.end <= cand.first_seen else cand.first_seen
         folder = self.store.folder_for(self.cfg.id, appeared)
 
@@ -182,7 +206,7 @@ class CameraController:
         h, w = image.shape[:2]
         dep = Deposit(
             camera_id=self.cfg.id,
-            status=DepositStatus.CONFIRMED,
+            status=status,
             appeared_at=appeared,
             confirmed_at=ev.ts,
             bbox=box_f.to_normalized(w, h),
@@ -199,19 +223,22 @@ class CameraController:
             ),
             visit_path=self.store.save_jpeg_bytes(folder, "passage.jpg", visit_frame[1]) if visit_frame else None,
             clip_path=self.store.save_clip(folder, clip, self.rules.buffer_fps),
+            verification=summary,
         )
         self.repo.add(dep)
         assert dep.id is not None
         self.engine.add_active(dep.id, cand.bbox, gray)
         self.events.append(("confirmed", dep.id))
         log.warning(
-            "caméra %s : DÉPÔT confirmé #%d (%s, apparu %s)",
+            "caméra %s : %s #%d (%s, apparu %s) — %s",
             self.cfg.id,
+            "DÉPÔT confirmé" if status == DepositStatus.CONFIRMED else "dépôt incertain, à vérifier",
             dep.id,
             label_fr(label),
             appeared.strftime("%H:%M:%S"),
+            summary,
         )
-        if self.notifier:
+        if self.notifier and status == DepositStatus.CONFIRMED:
             self.notifier.notify_async(dep, self.cfg.name)
 
     def _on_removed(self, dep_id: int, ts: datetime) -> None:

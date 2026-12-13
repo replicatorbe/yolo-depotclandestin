@@ -35,6 +35,7 @@
       {% if d.removed_at %}<dt>Enlèvement</dt><dd>{{ d.removed_at | dt }}</dd>{% endif %}
       <dt>Objet estimé</dt><dd>{{ d.label | label_fr }}{% if d.label_confidence %} ({{ (d.label_confidence * 100) | round | int }} %){% endif %}</dd>
       <dt>Surface</dt><dd>{{ (d.area_ratio * 100) | round(2) }} % de la zone</dd>
+      {% if d.verification %}<dt>Vérification</dt><dd>{{ d.verification }}</dd>{% endif %}
     </dl>
     {% if notifications %}
     <h3>Notifications</h3>

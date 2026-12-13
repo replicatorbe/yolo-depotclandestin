@@ -92,6 +92,12 @@ class SceneMonitor:
         fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, self._open_k)
         return cv2.morphologyEx(fg, cv2.MORPH_CLOSE, self._close_k)
 
+    def changed_ratio(self, gray: np.ndarray) -> float:
+        """Part de la zone qui diffère de la référence (sans filtrage morphologique)."""
+        assert self.reference is not None
+        fg = (cv2.absdiff(gray, self.reference) > self.rules.diff_threshold).astype(np.uint8)
+        return float(np.count_nonzero(fg & (self.mask > 0))) / self.zone_area
+
     def detect_changes(self, gray: np.ndarray, ignore: list[BBox] | None = None) -> ChangeResult:
         fg = self.foreground(gray, ignore)
         ratio = float(np.count_nonzero(fg)) / self.zone_area

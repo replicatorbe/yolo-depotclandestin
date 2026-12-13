@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 import numpy as np
 import pytest
 
-from depotwatch.config import RulesConfig, ZoneConfig
+from depotwatch.config import RulesConfig, VerificationConfig, ZoneConfig
 from depotwatch.models.domain import BBox, Detection, DetectionKind
 
 W, H = 640, 360
@@ -55,7 +55,15 @@ def rules() -> RulesConfig:
         warmup_seconds=2,
         analysis_width=640,
         min_area_ratio=0.004,
+        relearn_seconds=5,
+        relearn_max_seconds=60,
+        max_frame_gap_s=20,
     )
+
+
+@pytest.fixture
+def verification() -> VerificationConfig:
+    return VerificationConfig(history_interval_s=10, history_minutes=10, history_guard_s=5)
 
 
 def times(start: datetime, seconds: float, fps: float = 2.0):

@@ -1,0 +1,75 @@
+from datetime import timedelta
+
+import numpy as np
+
+from depotwatch.models.domain import BBox
+from depotwatch.services.verifier import SceneHistory, edge_ratio, similarity, verify_candidate
+from tests.conftest import T0, background, with_rect
+
+BOX = BBox(100, 220, 160, 280)
+
+
+def gray(img):
+    return img[:, :, 0].astype(np.float32)
+
+
+def test_history_keeps_interval_and_depth():
+    h = SceneHistory(interval_s=10, depth_s=60)
+    g = gray(background())
+    for i in range(0, 200, 2):
+        h.maybe_add(g, T0 + timedelta(seconds=i))
+    assert 6 <= len(h) <= 7
+    assert all(s.ts >= T0 + timedelta(seconds=190 - 60) for s in h.snapshots)
+    assert h.before(T0 + timedelta(seconds=170)) and all(
+        s.ts <= T0 + timedelta(seconds=170) for s in h.before(T0 + timedelta(seconds=170))
+    )
+
+
+def test_similarity_same_region_despite_brightness():
+    a = gray(background())
+    assert similarity(a, np.clip(a * 1.2 + 15, 0, 255), BOX) > 0.9
+
+
+def test_similarity_low_when_object_added():
+    a = gray(background())
+    b = gray(with_rect(background(), (BOX.x1, BOX.y1, BOX.x2, BOX.y2), 230))
+    assert similarity(a, b, BOX) < 0.5
+
+
+def test_similarity_uniform_patches():
+    flat = np.full((360, 640), 20, np.float32)
+    assert similarity(flat, flat + 2, BOX) > 0.9
+    assert similarity(flat, flat + 120, BOX) < 0.5
+
+
+def test_edge_ratio_object_vs_ghost():
+    bg = gray(background())
+    obj = gray(with_rect(background(), (BOX.x1, BOX.y1, BOX.x2, BOX.y2), 230))
+    assert edge_ratio(obj, bg, BOX) > 1.5  # objet présent maintenant
+    assert edge_ratio(bg, obj, BOX) < 1 / 1.5  # objet seulement dans la référence : fantôme
+
+
+def test_verify_rejects_ghost(verification):
+    bg = gray(background())
+    ref = gray(with_rect(background(), (BOX.x1, BOX.y1, BOX.x2, BOX.y2), 230))
+    v = verify_candidate(bg, ref, BOX, [], verification)
+    assert not v.ok and v.reason == "ghost"
+
+
+def test_verify_rejects_region_already_there(verification):
+    bg = gray(background())
+    ref = gray(with_rect(background(), (BOX.x1, BOX.y1, BOX.x2, BOX.y2), 120))
+    h = SceneHistory(10, 600)
+    h.maybe_add(bg, T0)
+    v = verify_candidate(bg, ref, BOX, h.before(T0 + timedelta(seconds=60)), verification)
+    assert not v.ok and v.reason == "already_there"
+
+
+def test_verify_accepts_real_object(verification):
+    bg = gray(background())
+    obj = gray(with_rect(background(), (BOX.x1, BOX.y1, BOX.x2, BOX.y2), 230))
+    h = SceneHistory(10, 600)
+    h.maybe_add(bg, T0)
+    v = verify_candidate(obj, bg, BOX, h.snapshots, verification)
+    assert v.ok and v.reason == "new"
+    assert "nouveau" in v.summary()

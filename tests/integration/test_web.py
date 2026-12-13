@@ -115,3 +115,25 @@ def test_exposed_web_requires_password(tmp_path):
     client = TestClient(create_app(cfg, DepositRepository(cfg.db_path), {}))
     assert client.get("/").status_code == 401
     assert client.get("/", auth=("agent", "secret")).status_code == 200
+
+
+def test_to_review_status_listed_filtered_and_qualifiable(env):
+    client, repo, _, _ = env
+    dep = repo.add(
+        Deposit(
+            "cam1",
+            DepositStatus.TO_REVIEW,
+            NOW,
+            NOW,
+            [0.5, 0.5, 0.6, 0.6],
+            0.01,
+            NOW,
+            verification="nouveau (similarité max 0.31 sur 12 instantanés) · modèle : objet non reconnu",
+        )
+    )
+    r = client.get("/?status=to_review")
+    assert r.status_code == 200 and f"#{dep.id}" in r.text and "Incertain" in r.text
+    page = client.get(f"/deposits/{dep.id}").text
+    assert "Vérification" in page and "non reconnu" in page
+    assert client.post(f"/api/deposits/{dep.id}/status", json={"status": "true_positive"}).status_code == 200
+    assert repo.get(dep.id).status == DepositStatus.TRUE_POSITIVE
