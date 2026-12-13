@@ -20,7 +20,13 @@ class EvidenceStore:
         self.root.mkdir(parents=True, exist_ok=True)
 
     def folder_for(self, camera_id: str, ts: datetime) -> Path:
-        folder = self.root / camera_id / ts.strftime("%Y-%m-%d") / ts.strftime("%H%M%S")
+        """Dossier propre au dépôt : plusieurs dépôts apparus la même seconde ne s'écrasent pas."""
+        base = self.root / camera_id / ts.strftime("%Y-%m-%d")
+        name, n = ts.strftime("%H%M%S"), 1
+        folder = base / name
+        while folder.exists() and any(folder.iterdir()):
+            n += 1
+            folder = base / f"{name}_{n}"
         folder.mkdir(parents=True, exist_ok=True)
         return folder
 

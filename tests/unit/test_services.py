@@ -145,3 +145,16 @@ def test_config_requires_watch_zone():
                 ]
             }
         )
+
+
+def test_evidence_folders_are_unique_for_same_second(tmp_path):
+    from datetime import datetime
+
+    from depotwatch.services.evidence import EvidenceStore
+
+    store = EvidenceStore(tmp_path)
+    ts = datetime(2026, 1, 1, 6, 55, 20).astimezone()
+    a = store.folder_for("cam1", ts)
+    (a / "apres.jpg").write_bytes(b"x")
+    b = store.folder_for("cam1", ts)
+    assert a != b and b.name == "065520_2"
