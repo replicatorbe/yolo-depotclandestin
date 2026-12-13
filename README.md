@@ -272,6 +272,16 @@ Ressources indicatives : 2 à 4 cœurs, 2 Go de RAM pour 3 caméras à 2 images/
 par caméra sur un processeur récent). Sur un serveur Intel, l'export OpenVINO
 (`scripts/train.py --export openvino`) accélère encore l'inférence.
 
+## Sécurité (déploiement)
+
+- Interface : `127.0.0.1` par défaut, contrôle de l'en-tête Host (`web.allowed_hosts`) contre le « DNS
+  rebinding » ; ouverte au réseau, identifiants obligatoires **et** reverse proxy HTTPS conseillé (un
+  avertissement est journalisé sinon). Protection CSRF (origine vérifiée) et en-têtes de sécurité.
+- Modèles : chemins absolus sous `/opt/depotwatch/models` (dossier root) : un `.pt` est chargé par pickle et
+  ne doit pas pouvoir être remplacé par le compte du service.
+- Service systemd confiné (`ProtectSystem=strict`, filtres d'appels système, aucune capacité, `UMask=0027`) ;
+  données sous `/var/lib/depotwatch` en 750.
+
 ## Vie privée
 
 Les images de l'espace public sont des données personnelles.

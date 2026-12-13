@@ -97,6 +97,12 @@ class Application:
 
         self.start_background()
         log.info("interface web : http://%s:%d/", self.cfg.web.host, self.cfg.web.port)
+        w = self.cfg.web
+        if not w.is_local and not (w.public_url or "").startswith("https://"):
+            log.warning(
+                "interface ouverte au réseau sans HTTPS : le mot de passe et les données (plaques) circulent en "
+                "clair ; placer un reverse proxy TLS devant et indiquer web.public_url en https://"
+            )
         try:
             uvicorn.run(self.web, host=self.cfg.web.host, port=self.cfg.web.port, log_level="warning")
         finally:

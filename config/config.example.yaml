@@ -6,7 +6,7 @@ timezone: Europe/Brussels
 retention_days: 30            # purge automatique des preuves
 
 detector:
-  model: yolo26n.pt           # téléchargé automatiquement au premier lancement
+  model: yolo26n.pt           # Debian : chemin absolu conseillé, /opt/depotwatch/models/yolo26n.pt
   device: cpu                 # cpu | mps (Mac) | cuda:0
   confidence: 0.35
   imgsz: 640

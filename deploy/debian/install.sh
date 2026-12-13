@@ -47,13 +47,24 @@ if [[ ! -f "$CONF_DIR/config.yaml" ]]; then
   echo "   -> éditer $CONF_DIR/config.yaml et $CONF_DIR/.env"
 fi
 chown -R depotwatch:depotwatch "$DATA_DIR"
+chmod 750 "$DATA_DIR"   # base (plaques liées, preuves) : illisible pour les autres comptes locaux
 chown root:depotwatch "$CONF_DIR" "$CONF_DIR"/*
 chmod 750 "$CONF_DIR"
 chmod 640 "$CONF_DIR"/*
 
 echo "==> Modèle de détection (téléchargé dans $DATA_DIR)"
+# Modèles dans un dossier appartenant à root (un .pt est chargé par pickle : il ne doit pas pouvoir être
+# remplacé par le compte du service). Dans config.yaml, utiliser un chemin absolu : /opt/depotwatch/models/…
+mkdir -p "$APP_DIR/models"
 MODEL=$(grep -E '^\s*model:' "$CONF_DIR/config.yaml" | head -1 | awk '{print $2}')
-sudo -u depotwatch bash -c "cd $DATA_DIR && $APP_DIR/.venv/bin/python -c \"from ultralytics import YOLO; YOLO('${MODEL:-yolo26n.pt}')\"" >/dev/null
+MODEL_NAME=$(basename "${MODEL:-yolo26n.pt}")
+(cd "$APP_DIR/models" && "$APP_DIR/.venv/bin/python" - "$MODEL_NAME" <<'PY' >/dev/null
+import sys
+from ultralytics import YOLO
+YOLO(sys.argv[1])  # téléchargé dans le dossier courant s'il n'existe pas
+PY
+)
+chmod 755 "$APP_DIR/models"; chmod 644 "$APP_DIR/models"/*.pt 2>/dev/null || true
 
 echo "==> Service systemd"
 install -m 644 deploy/debian/depotwatch.service /etc/systemd/system/depotwatch.service
