@@ -25,6 +25,7 @@ web:
 
 notifications:
   camera_events: false        # prévenir aussi d'une image dégradée (buée sur le dôme, éblouissement)
+  system_events: null         # supervision (pannes) : null = actif dès qu'un canal l'est
   webhook:
     enabled: false
     url: null                 # ex. ${DEPOTWATCH_WEBHOOK_URL}
@@ -63,6 +64,24 @@ plates:                       # caméra de lecture de plaques (CAMMRA LPR sur Ax
   offset_s: 13                # délai départ du véhicule → lecture de sa plaque (depotwatch calibrate-plates)
   tolerance_s: 20
   direction: null             # sens de circulation attendu au départ (calibrate-plates)
+
+monitoring:                   # supervision : un message par panne, un au retour
+  offline_after_s: 300        # caméra sans image depuis 5 min : injoignable
+  recover_after_s: 60         # retour signalé après 60 s de rétablissement stable
+  disk_min_free_pct: 10
+  plates_error_after_s: 900
+
+crosscheck:                   # contrôle croisé nocturne : dépôts manqués en direct, retrouvés dans le VMS
+  enabled: false
+  hour: 3                     # chaque nuit, contrôle de la veille (rattrapage des deux jours précédents)
+  step_s: 150                 # une image toutes les 150 s d'enregistrement
+  source: folder              # folder (images AAAA-MM-JJ_HH-MM-SS.jpg exportées) | milestone (lecture des blocs)
+  folder: null
+  milestone:                  # extra « milestone » : pip install -e .[milestone]
+    root: null                # chemin UNC du stockage, ex. \\\\serveur\\E$\\MediaDatabase\\<stockage>
+    username: "${MILESTONE_USER}"
+    password: "${MILESTONE_PASSWORD}"
+    devices: {}               # cam1: {device: <GUID du périphérique>, track: <GUID de la piste vidéo>}
 
 cameras:
   - id: cam1

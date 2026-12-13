@@ -20,6 +20,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.5"]
+milestone = ["smbprotocol>=1.13"]  # contrôle croisé : lecture des enregistrements Milestone en SMB
 
 [project.scripts]
 depotwatch = "depotwatch.__main__:main"

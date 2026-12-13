@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from datetime import datetime, timedelta
 
 from depotwatch.config import AppConfig
 from depotwatch.controllers.camera_controller import CameraController
@@ -63,18 +64,94 @@ class Application:
             )
             for cam in cfg.cameras
         }
-        self.web = create_app(cfg, self.repo, self.cameras)
+        from depotwatch.services.supervisor import Supervisor
+
+        self.supervisor = Supervisor(
+            cfg.monitoring, self.cameras, cfg.data_dir, datetime.now().astimezone(), repo=self.repo
+        )
+        self.web = create_app(cfg, self.repo, self.cameras, supervisor=self.supervisor)
         self._stop = threading.Event()
 
     def start_background(self) -> None:
         for cam in self.cameras.values():
             cam.start()
         threading.Thread(target=self._retention_loop, name="retention", daemon=True).start()
+        if self.cfg.crosscheck.enabled:
+            threading.Thread(target=self._crosscheck_loop, name="crosscheck", daemon=True).start()
         from depotwatch.services.plates import build_collector
 
         self.plates = build_collector(self.cfg.plates, self.repo, self.store)
         if self.plates is not None:  # désactivé par défaut (cadre légal : voir README)
             threading.Thread(target=self.plates.run_forever, name="plates", daemon=True).start()
+        self.supervisor.plates = self.plates
+        threading.Thread(target=self._supervision_loop, name="supervision", daemon=True).start()
+        from depotwatch.services.supervisor import sd_notify
+
+        sd_notify("READY=1")
+        self.notifier.notify_system_event("info", "service démarré")
+
+    # -- contrôle croisé nocturne (spec 014) ------------------------------------------------
+    def crosscheck_tick(self, now: datetime | None = None) -> list[tuple[str, str]]:
+        """À l'heure configurée, contrôle la veille (et rattrape les deux jours précédents) ; une fois par nuit."""
+        from depotwatch.crosscheck.runner import run_crosscheck
+        from depotwatch.crosscheck.sources import build_source
+
+        c = self.cfg.crosscheck
+        now = now or datetime.now().astimezone()
+        if not c.enabled or now.hour != c.hour or getattr(self, "_crosscheck_night", None) == now.date():
+            return []
+        self._crosscheck_night = now.date()
+        done = []
+        for back in (1, 2, 3):
+            day = now.date() - timedelta(days=back)
+            for cam in self.cfg.cameras:
+                if self.repo.has_crosscheck(day.isoformat(), cam.id):
+                    continue
+                try:
+                    source = build_source(c, cam.id)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("contrôle croisé %s : source indisponible (%s)", cam.id, type(exc).__name__)
+                    continue
+                if source is None:
+                    continue
+                run_crosscheck(day, cam, source, self.repo, self.store, self.detector, self._judge_scorer(), c)
+                done.append((day.isoformat(), cam.id))
+        return done
+
+    def _judge_scorer(self):
+        """Le juge comme simple fonction de score sur une région (filtre du détecteur de time-lapse)."""
+        if self.judge is None:
+            return None
+
+        class _Scorer:
+            def __init__(self, judge):
+                self.judge = judge
+
+            def score(self, crop):
+                return self.judge.prob_crop(crop)
+
+        return _Scorer(self.judge)
+
+    def _supervision_loop(self) -> None:
+        """Pannes (un message par épisode) et battement du chien de garde systemd."""
+        from depotwatch.services.supervisor import sd_notify
+
+        while not self._stop.is_set():
+            try:
+                for event in self.supervisor.check():
+                    self.notifier.notify_system_event(event.kind, event.label)
+                sd_notify("WATCHDOG=1")
+            except Exception:  # noqa: BLE001
+                log.exception("supervision : erreur")
+            self._stop.wait(self.cfg.monitoring.interval_s)
+
+    def _crosscheck_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.crosscheck_tick()
+            except Exception:  # noqa: BLE001
+                log.exception("contrôle croisé : erreur")
+            self._stop.wait(60)
 
     def stop(self) -> None:
         self._stop.set()

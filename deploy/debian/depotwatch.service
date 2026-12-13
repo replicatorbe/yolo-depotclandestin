@@ -4,14 +4,16 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
+WatchdogSec=120
 User=depotwatch
 Group=depotwatch
 WorkingDirectory=/var/lib/depotwatch
 Environment=DEPOTWATCH_CONFIG=/etc/depotwatch/config.yaml
 Environment=YOLO_CONFIG_DIR=/var/lib/depotwatch/.ultralytics
 ExecStart=/opt/depotwatch/.venv/bin/depotwatch run
-Restart=on-failure
+Restart=always
 RestartSec=10
 
 # Durcissement

@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
-from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -29,7 +29,7 @@ class StatusUpdate(BaseModel):
     note: str | None = None
 
 
-def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict) -> FastAPI:
+def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict, supervisor=None) -> FastAPI:
     """`cameras` : identifiant → CameraController (ou objet compatible)."""
     app = FastAPI(title="DepotWatch", docs_url=None, redoc_url=None)
     hosts = cfg.web.effective_hosts
@@ -77,6 +77,7 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict) -> FastAP
 
     def ctx(request: Request, **kw) -> dict:
         live = cfg.plates.enabled and cfg.plates.live_view
+        kw.setdefault("problems", supervisor.problems() if supervisor is not None else [])
         return {
             "request": request,
             "camera_names": camera_names,
@@ -186,6 +187,16 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict) -> FastAP
             )
         return {"plates": out}
 
+    @app.get("/controle", dependencies=[Depends(auth)])
+    def crosscheck_page(request: Request):
+        return templates.TemplateResponse(
+            request, "crosscheck.html", ctx(request, runs=repo.crosscheck_runs(), estimate=repo.recall_estimate())
+        )
+
+    @app.get("/api/crosscheck", dependencies=[Depends(auth)])
+    def api_crosscheck():
+        return {"runs": repo.crosscheck_runs(), "estimate": repo.recall_estimate()}
+
     @app.get("/cameras/{camera_id}", dependencies=[Depends(auth)])
     def camera_page(request: Request, camera_id: str):
         cam = cameras.get(camera_id)
@@ -214,7 +225,13 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict) -> FastAP
     # -- JSON -----------------------------------------------------------------
     @app.get("/api/health", dependencies=[Depends(auth)])
     def health():
-        return {"status": "ok", "cameras": [c.status().to_dict() for c in cameras.values()]}
+        problems = supervisor.problems() if supervisor is not None else []
+        body = {
+            "status": "problème" if problems else "ok",
+            "problems": problems,
+            "cameras": [c.status().to_dict() for c in cameras.values()],
+        }
+        return JSONResponse(body, status_code=503 if problems else 200)
 
     @app.get("/api/deposits", dependencies=[Depends(auth)])
     def api_deposits(limit: int = 50, status: str | None = None, camera: str | None = None):

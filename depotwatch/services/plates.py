@@ -179,6 +179,7 @@ class PlateCollector:
         self.client, self.repo, self.store, self.cfg = client, repo, store, cfg
         self._stop = threading.Event()
         self.last_error: str | None = None
+        self.error_since: datetime | None = None
         self._last_purge: datetime | None = None
 
     def poll(self, now: datetime | None = None) -> int:
@@ -201,6 +202,7 @@ class PlateCollector:
             if self.repo.add_plate(r) is not None:
                 n += 1
         self.last_error = None
+        self.error_since = None
         return n
 
     def purge(self, now: datetime | None = None) -> int:
@@ -226,6 +228,7 @@ class PlateCollector:
                     self._last_purge = now
             except Exception as exc:  # noqa: BLE001 — on réessaie au prochain cycle
                 self.last_error = type(exc).__name__
+                self.error_since = self.error_since or datetime.now().astimezone()
                 log.warning("lecture de plaques indisponible : %s", type(exc).__name__)
             self._stop.wait(self.cfg.poll_interval_s)
 

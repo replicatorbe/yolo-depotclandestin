@@ -511,6 +511,36 @@ def cmd_plate_scenarios(args: argparse.Namespace) -> int:
     return 1 if rep["wrong"] else 0
 
 
+def cmd_crosscheck(args: argparse.Namespace) -> int:
+    from datetime import date as _date
+
+    from depotwatch.app import Application
+    from depotwatch.crosscheck.runner import run_crosscheck
+    from depotwatch.crosscheck.sources import build_source
+
+    cfg = load_config(args.config)
+    day = _date.fromisoformat(args.date)
+    app = Application(cfg, sources={c.id: object() for c in cfg.cameras})
+    cams = [c for c in cfg.cameras if not args.camera or c.id == args.camera]
+    for cam in cams:
+        if args.force:
+            app.repo.delete_crosscheck(day.isoformat(), cam.id)
+        source = build_source(cfg.crosscheck, cam.id)
+        if source is None:
+            print(f"{cam.id} : source du contrôle croisé non configurée (crosscheck.source / milestone.devices)")
+            continue
+        r = run_crosscheck(day, cam, source, app.repo, app.store, app.detector, app._judge_scorer(), cfg.crosscheck)
+        if r.skipped:
+            print(f"{cam.id} {day} : déjà contrôlé (--force pour refaire)")
+        else:
+            print(
+                f"{cam.id} {day} : {r.frames} images, {r.proposals} proposition(s), {r.matched} retrouvée(s), "
+                f"{r.missed} manquée(s) possible(s)" + (f", erreur : {r.error}" if r.error else "")
+            )
+    app.repo.close()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="depotwatch", description="Détection de dépôts clandestins")
     p.add_argument("-c", "--config", help="fichier YAML (défaut : config/config.yaml ou $DEPOTWATCH_CONFIG)")
@@ -627,6 +657,12 @@ def main(argv: list[str] | None = None) -> int:
     cl.add_argument("--days", type=float, default=7)
     cl.add_argument("--camera", help="caméra dont les départs servent au calage (défaut : la première)")
     cl.set_defaults(func=cmd_calibrate_plates)
+
+    cc = sub.add_parser("crosscheck", help="contrôle croisé d'une journée (dépôts manqués en direct)")
+    cc.add_argument("--date", required=True, help="AAAA-MM-JJ")
+    cc.add_argument("--camera")
+    cc.add_argument("--force", action="store_true", help="refaire un contrôle déjà consigné")
+    cc.set_defaults(func=cmd_crosscheck)
 
     ca = sub.add_parser("calibrate", help="seuils du juge pour une précision cible")
     ca.add_argument("--judge", required=True)

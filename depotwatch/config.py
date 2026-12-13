@@ -142,6 +142,7 @@ class TcpConfig(BaseModel):
 
 class NotificationsConfig(BaseModel):
     camera_events: bool = Field(False, description="prévenir aussi d'une image dégradée (buée, éblouissement)")
+    system_events: bool | None = Field(None, description="supervision (pannes) : défaut = actif si un canal l'est")
     webhook: WebhookConfig = WebhookConfig()
     email: EmailConfig = EmailConfig()
     tcp: TcpConfig = TcpConfig()
@@ -184,6 +185,38 @@ class PlatesConfig(BaseModel):
     timeout_s: float = Field(10, gt=0)
 
 
+class MilestoneConfig(BaseModel):
+    """Lecture seule des enregistrements Milestone (blocs .blk) : racine du stockage (chemin UNC ou local)."""
+
+    root: str | None = None  # ex. \\\\serveur\\E$\\MediaDatabase\\<stockage>
+    username: str | None = None
+    password: str | None = None
+    devices: dict[str, dict[str, str]] = Field(default_factory=dict)  # caméra → {device, track}
+
+
+class CrosscheckConfig(BaseModel):
+    """Contrôle croisé nocturne : retrouver dans les enregistrements du VMS les dépôts manqués en direct."""
+
+    enabled: bool = False
+    hour: int = Field(3, ge=0, le=23)
+    step_s: float = Field(150, ge=30, description="une image toutes les step_s secondes d'enregistrement")
+    source: Literal["milestone", "folder"] = "folder"
+    folder: str | None = None  # images horodatées AAAA-MM-JJ_HH-MM-SS.jpg (export du VMS)
+    milestone: MilestoneConfig = MilestoneConfig()
+    match_before_s: float = Field(900, ge=0, description="proposition jusqu'à ce délai avant l'alerte")
+    match_after_s: float = Field(3600, ge=0, description="proposition jusqu'à ce délai après l'alerte")
+
+
+class MonitoringConfig(BaseModel):
+    """Supervision : seuils avant alerte (un événement par épisode, puis un au retour)."""
+
+    offline_after_s: float = Field(300, gt=0, description="caméra sans image depuis ce délai : injoignable")
+    recover_after_s: float = Field(60, ge=0, description="rétablissement stable exigé avant le message de retour")
+    disk_min_free_pct: float = Field(10, ge=0, le=100)
+    plates_error_after_s: float = Field(900, ge=0)
+    interval_s: float = Field(30, gt=0)
+
+
 class AppConfig(BaseModel):
     data_dir: Path = Path("./data")
     timezone: str = "Europe/Brussels"
@@ -193,6 +226,8 @@ class AppConfig(BaseModel):
     notifications: NotificationsConfig = NotificationsConfig()
     verification: VerificationConfig = VerificationConfig()
     plates: PlatesConfig = PlatesConfig()
+    crosscheck: CrosscheckConfig = CrosscheckConfig()
+    monitoring: MonitoringConfig = MonitoringConfig()
     cameras: list[CameraConfig] = Field(min_length=1)
 
     @model_validator(mode="after")

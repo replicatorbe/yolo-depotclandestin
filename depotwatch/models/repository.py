@@ -92,6 +92,19 @@ CREATE TABLE IF NOT EXISTS notifications (
     error TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_notifications_dep ON notifications(deposit_id);
+CREATE TABLE IF NOT EXISTS crosscheck_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    day TEXT NOT NULL,
+    camera_id TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    frames INTEGER NOT NULL,
+    proposals INTEGER NOT NULL,
+    matched INTEGER NOT NULL,
+    missed INTEGER NOT NULL,
+    error TEXT,
+    duration_s REAL,
+    UNIQUE (day, camera_id)
+);
 """
 
 _COLUMNS = (
@@ -352,6 +365,69 @@ class DepositRepository:
                 (deposit_id,),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    # -- contrôle croisé (spec 014) ----------------------------------------------------------
+
+    def has_crosscheck(self, day: str, camera_id: str, successful: bool = True) -> bool:
+        sql = "SELECT 1 FROM crosscheck_runs WHERE day=? AND camera_id=?" + (" AND error IS NULL" if successful else "")
+        with self._lock:
+            return self._conn.execute(sql, (day, camera_id)).fetchone() is not None
+
+    def add_crosscheck(
+        self,
+        day: str,
+        camera_id: str,
+        started_at,
+        frames: int,
+        proposals: int,
+        matched: int,
+        missed: int,
+        error: str | None,
+        duration_s: float,
+    ) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO crosscheck_runs (day, camera_id, started_at, frames, proposals, matched,"
+                " missed, error, duration_s) VALUES (?,?,?,?,?,?,?,?,?)",
+                (day, camera_id, _iso(started_at), frames, proposals, matched, missed, error, duration_s),
+            )
+
+    def delete_crosscheck(self, day: str, camera_id: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM crosscheck_runs WHERE day=? AND camera_id=?", (day, camera_id))
+
+    def crosscheck_runs(self, limit: int = 60) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT day, camera_id, started_at, frames, proposals, matched, missed, error, duration_s"
+                " FROM crosscheck_runs ORDER BY day DESC, camera_id LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def deposits_between(self, camera_id: str, t1, t2) -> list[Deposit]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM deposits WHERE camera_id=? AND appeared_at >= ? AND appeared_at <= ?",
+                (camera_id, _iso(t1), _iso(t2)),
+            ).fetchall()
+        return [self._from_row(r) for r in rows]
+
+    def recall_estimate(self) -> dict:
+        """Rappel estimé = vrais dépôts vus en direct / (vus en direct + manqués confirmés par le contrôle croisé)."""
+        with self._lock:
+            live = self._conn.execute(
+                "SELECT COUNT(*) FROM deposits WHERE status='true_positive' AND (note IS NULL OR note NOT LIKE"
+                " 'contrôle croisé%')"
+            ).fetchone()[0]
+            missed = self._conn.execute(
+                "SELECT COUNT(*) FROM deposits WHERE status='true_positive' AND note LIKE 'contrôle croisé%'"
+            ).fetchone()[0]
+            pending = self._conn.execute(
+                "SELECT COUNT(*) FROM deposits WHERE status='to_review' AND note LIKE 'contrôle croisé%'"
+            ).fetchone()[0]
+        total = live + missed
+        return {"live": live, "missed": missed, "pending": pending, "recall": live / total if total else None}
 
     # -- plaques (spec 010) ---------------------------------------------------------------
 

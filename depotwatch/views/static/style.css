@@ -64,3 +64,5 @@ pre { background: #111827; color: #e5e7eb; padding: 10px 12px; border-radius: 6p
 .verdict-probable { background: #fef0c7; color: var(--warn); }
 .verdict-incertain { background: #eef2f6; color: var(--muted); }
 .verdict-aucun { background: #eef2f6; color: var(--muted); }
+
+.banner-problem { background: #fee4e2; color: #b42318; padding: .6rem 1rem; font-weight: 600; border-bottom: 2px solid #b42318; }

@@ -119,6 +119,31 @@ class Notifier:
                 results[name] = False
         return results
 
+    def notify_system_event(self, kind: str, label: str) -> dict[str, bool]:
+        """Supervision : panne ou rétablissement (webhook et courriel), sans secret."""
+        enabled = self.cfg.system_events if self.cfg.system_events is not None else self.enabled
+        if not enabled:
+            return {}
+        payload = {
+            "event": f"system.{kind}",
+            "at": datetime.now().astimezone().isoformat(),
+            "text": f"DepotWatch — {'⚠ ' if kind == 'problème' else '✓ '}{label}",
+        }
+        results: dict[str, bool] = {}
+        for name, on, send in (
+            ("webhook", self.cfg.webhook.enabled, lambda: self._webhook(payload)),
+            ("email", self.cfg.email.enabled, lambda: self._email_text(f"[DepotWatch] {label}", payload)),
+        ):
+            if not on:
+                continue
+            try:
+                send()
+                results[name] = True
+            except Exception as exc:  # noqa: BLE001
+                log.warning("notification %s échouée : %s", name, safe_error(exc))
+                results[name] = False
+        return results
+
     def _email_text(self, subject: str, payload: dict) -> None:
         c = self.cfg.email
         if not (c.host and c.sender and c.recipients):

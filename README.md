@@ -109,6 +109,28 @@ uv run depotwatch replay cam1 video.mp4 # rejoue une vidéo (réglages, essais)
 Vérification (`verification`) : `match_similarity` (0,75), `ghost_ratio` (1,5), `history_minutes` (30),
 `unrecognized` (`review` | `alert` | `ignore`). Chaque dépôt garde le résumé de sa vérification dans sa fiche.
 
+## Supervision (pannes)
+
+Le service surveille ce qui le rendrait aveugle : **caméra injoignable** (aucune image depuis
+`monitoring.offline_after_s`, 5 min), **image dégradée**, **disque presque plein** (< 10 % libre),
+**lecture de plaques indisponible** (> 15 min) et **contrôle croisé en échec**. Chaque problème donne un seul
+message à son apparition et un seul à son retour, avec la durée (« caméra rétablie après 6 h 45 »), par les
+canaux configurés (`notifications.system_events`, actif par défaut dès qu'un canal l'est). Tant qu'un problème
+dure, une bannière rouge s'affiche et `/api/health` répond **503** : un outil externe (Uptime Kuma, Zabbix…)
+peut alerter même si DepotWatch ne peut plus le faire. Sous systemd (`Type=notify`, `WatchdogSec=120`), le
+service signale qu'il est vivant toutes les 30 s ; s'il se bloque, il est redémarré.
+
+## Contrôle croisé nocturne (dépôts manqués)
+
+Chaque nuit (`crosscheck.hour`), la journée écoulée est relue dans les **enregistrements du VMS**, en
+lecture seule : environ une image toutes les 2,5 min, analysée par le détecteur de time-lapse (objets apparus
+qui restent, hors personnes et véhicules, sans ombres ni fantômes). Chaque objet qu'aucune alerte du direct ne
+couvre devient un dépôt **« à vérifier »** (« contrôle croisé : non détecté en direct »), sans notification.
+La page **Contrôle** donne, nuit par nuit, les propositions retrouvées ou manquées, et un **rappel estimé**
+(dépôts vus en direct / vus en direct + manqués confirmés). `depotwatch crosscheck --date AAAA-MM-JJ` lance un
+contrôle à la main. Sources : `milestone` (blocs d'enregistrement, extra `milestone`) ou `folder` (images
+horodatées exportées de n'importe quel VMS). Le système n'archive pas le flux lui-même : il lit le VMS.
+
 ## Mesurer la fiabilité
 
 `depotwatch evaluate MANIFESTE.yaml [--json rapport.json]` rejoue des vidéos de référence annotées et
