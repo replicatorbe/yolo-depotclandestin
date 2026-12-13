@@ -76,3 +76,37 @@ def test_unrecognized_object_goes_to_review_without_notification(tmp_path):
 def test_unrecognized_object_ignored(tmp_path):
     deposits, sent = run_scene(tmp_path, None, "ignore")
     assert deposits == [] and sent == []
+
+
+def test_hd_snapshot_saved_at_confirmation(tmp_path):
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    import cv2
+    import numpy as np
+
+    ok, buf = cv2.imencode(".jpg", np.full((720, 1280, 3), 120, np.uint8))
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(buf.tobytes())
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    bg = background()
+    write_video(tmp_path / "scene.mp4", [(bg, 10), (with_rect(bg, (100, 220, 170, 290), 235), 45)])
+    cfg = make_config(tmp_path)
+    cfg.cameras[0].snapshot_url = f"http://u:p@127.0.0.1:{srv.server_port}/axis-cgi/jpg/image.cgi"
+    source = FileSource(str(tmp_path / "scene.mp4"), start=datetime(2026, 1, 1, 22, 0).astimezone())
+    app = Application(cfg, detector=FakeDetector("backpack"), sources={"cam1": source})
+    app.cameras["cam1"].run()
+    [dep] = app.repo.list()
+    srv.shutdown()
+    assert dep.hd_path and (cfg.evidence_dir / dep.hd_path).is_file()
+    assert "photo HD" in dep.verification
+    app.repo.close()

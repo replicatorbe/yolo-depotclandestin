@@ -31,7 +31,9 @@ CREATE TABLE IF NOT EXISTS deposits (
     clip_path TEXT,
     note TEXT,
     updated_at TEXT NOT NULL,
-    verification TEXT
+    verification TEXT,
+    hd_path TEXT,
+    author_path TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_deposits_camera ON deposits(camera_id, confirmed_at);
 CREATE TABLE IF NOT EXISTS notifications (
@@ -64,6 +66,8 @@ _COLUMNS = (
     "note",
     "updated_at",
     "verification",
+    "hd_path",
+    "author_path",
 )
 
 
@@ -92,6 +96,11 @@ class DepositRepository:
         """Bases créées par une version antérieure : statut « to_review » et colonne « verification »."""
         sql = self._conn.execute("SELECT sql FROM sqlite_master WHERE name='deposits'").fetchone()[0]
         if "to_review" in sql:
+            cols = {r[1] for r in self._conn.execute("PRAGMA table_info(deposits)")}
+            with self._conn:
+                for col in _COLUMNS:
+                    if col not in cols:  # colonnes ajoutées par une version plus récente
+                        self._conn.execute(f"ALTER TABLE deposits ADD COLUMN {col} TEXT")
             return
         cols = [r[1] for r in self._conn.execute("PRAGMA table_info(deposits)")]
         keep = ",".join(c for c in ("id", *_COLUMNS) if c in cols)
@@ -130,6 +139,8 @@ class DepositRepository:
             d.note,
             _iso(d.updated_at),
             d.verification,
+            d.hd_path,
+            d.author_path,
         )
 
     @staticmethod
@@ -155,6 +166,8 @@ class DepositRepository:
             note=row["note"],
             updated_at=_dt(row["updated_at"]),
             verification=row["verification"],
+            hd_path=row["hd_path"],
+            author_path=row["author_path"],
         )
 
     def add(self, d: Deposit) -> Deposit:

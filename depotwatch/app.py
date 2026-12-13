@@ -32,7 +32,8 @@ def build_judge(cfg: AppConfig):
         return None
     from depotwatch.services.judge import Judge
 
-    return Judge(cfg.detector.judge_model, cfg.detector.device)
+    d = cfg.detector
+    return Judge(d.judge_model, d.device, mode=d.judge_mode, tta=d.judge_tta)
 
 
 class Application:

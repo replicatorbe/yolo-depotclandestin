@@ -7,7 +7,7 @@
 </div>
 
 <div class="evidence">
-  {% for title, path in [("Avant", d.before_path), ("Après", d.after_path), ("Passage", d.visit_path), ("Zone de l'objet", d.annotated_path)] %}
+  {% for title, path in [("Avant", d.before_path), ("Après", d.after_path), ("Passage", d.visit_path), ("Zone de l'objet", d.annotated_path), ("Photo HD", d.hd_path), ("Auteur probable", d.author_path)] %}
   {% if path %}
   <figure>
     <a href="/evidence/{{ path }}" target="_blank"><img src="/evidence/{{ path }}" alt="{{ title }}"></a>

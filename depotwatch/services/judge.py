@@ -11,6 +11,7 @@ import logging
 import threading
 from typing import Protocol
 
+import cv2
 import numpy as np
 
 from depotwatch.models.domain import BBox
@@ -18,6 +19,29 @@ from depotwatch.services.detector import classification_region
 
 log = logging.getLogger(__name__)
 POSITIVE = "depot"
+PAIR_SIZE = 224
+
+
+def _gray(img: np.ndarray) -> np.ndarray:
+    return cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+
+
+def make_pair(before: np.ndarray, after: np.ndarray, size: int = PAIR_SIZE) -> np.ndarray:
+    """Entrée « paire » du juge : couches [avant, après, |différence|] (niveaux de gris).
+
+    L'éclairage de l'après est accordé à l'avant sur le pourtour de la région (sol voisin), pour que
+    la différence ne garde que ce qui est apparu ou a disparu. Même fonction à l'entraînement et en production.
+    """
+    b = cv2.resize(_gray(before), (size, size), interpolation=cv2.INTER_AREA).astype(np.float32)
+    a = cv2.resize(_gray(after), (size, size), interpolation=cv2.INTER_AREA).astype(np.float32)
+    ring = np.ones((size, size), bool)
+    k = max(1, size // 7)
+    ring[k:-k, k:-k] = False
+    sb, sa = float(b[ring].std()), float(a[ring].std())
+    gain = float(np.clip(sb / sa, 0.5, 2.0)) if sa > 2 and sb > 2 else 1.0
+    a_n = (a - a[ring].mean()) * gain + b[ring].mean()
+    diff = np.clip(np.abs(a_n - b) * 2, 0, 255)
+    return np.dstack([b, np.clip(a_n, 0, 255), diff]).astype(np.uint8)
 
 
 class JudgeProtocol(Protocol):
@@ -30,11 +54,12 @@ class NullJudge:
 
 
 class Judge:
-    def __init__(self, model: str, device: str = "cpu"):
+    def __init__(self, model: str, device: str = "cpu", mode: str = "single", tta: bool = False):
         from ultralytics import YOLO  # import tardif : lourd
 
         self._model = YOLO(model)
         self._device = device
+        self.mode, self.tta = mode, tta
         self._lock = threading.Lock()
         names = self._model.names
         self._pos = next((i for i, n in names.items() if n == POSITIVE), None)
@@ -52,3 +77,14 @@ class Judge:
         reg = classification_region(bbox, w, h)
         crop = frame[reg.y1 : reg.y2, reg.x1 : reg.x2]
         return self.prob_crop(crop) if crop.size else None
+
+    def prob_pair(self, before: np.ndarray, after: np.ndarray, bbox: BBox) -> float | None:
+        """Mode « paire » : avant et après de la même région (mêmes dimensions d'image)."""
+        h, w = after.shape[:2]
+        if before.shape[:2] != (h, w):
+            before = cv2.resize(before, (w, h))
+        reg = classification_region(bbox, w, h)
+        b, a = before[reg.y1 : reg.y2, reg.x1 : reg.x2], after[reg.y1 : reg.y2, reg.x1 : reg.x2]
+        if not b.size or not a.size:
+            return None
+        return self.prob_crop(make_pair(b, a))

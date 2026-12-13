@@ -112,7 +112,7 @@ def import_proposals(
             bbox=box.to_normalized(w, h),
             area_ratio=round(box.area / (w * h), 5),
             updated_at=when,
-            before_path=store.save_jpeg(folder, "avant.jpg", before),
+            before_path=store.save_jpeg(folder, "avant.jpg", before) if before is not None else None,
             after_path=store.save_jpeg(folder, "apres.jpg", after),
             annotated_path=store.save_jpeg(folder, "annotee.jpg", render_deposit(after, [], box, "proposition")),
             note=note,

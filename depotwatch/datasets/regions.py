@@ -185,3 +185,96 @@ def build_region_dataset(
         stats.setdefault(r["split"], {}).setdefault(r["label"], 0)
         stats[r["split"]][r["label"]] += 1
     return stats
+
+
+# -- paires avant / après (juge « paire ») ------------------------------------------------
+
+
+def _render_pair(before: np.ndarray, after: np.ndarray, cfg: ComposeConfig, seed: int):
+    """Même rendu caméra pour l'avant et l'après (même graine), bruit capteur indépendant."""
+    from depotwatch.datasets.compose import render_camera
+
+    outs = []
+    for img, noise_seed in ((before, seed + 1), (after, seed + 2)):
+        r = render_camera(img, cfg, np.random.default_rng(seed))
+        n = np.random.default_rng(noise_seed).normal(0, 2, r.shape)
+        outs.append(np.clip(r.astype(np.float32) + n, 0, 255).astype(np.uint8))
+    return outs
+
+
+def _pair_crop(before: np.ndarray, after: np.ndarray, box: BBox) -> np.ndarray:
+    from depotwatch.services.judge import make_pair
+
+    return make_pair(_crop(before, box), _crop(after, box))
+
+
+def _composed_pairs(writer, backs, cuts, cfg, n, split_of, rng) -> None:
+    from depotwatch.datasets.compose import compose_one
+
+    classes = [c for c in cuts if cuts[c]]
+    if not backs or not classes:
+        return
+    for _ in range(n):
+        bg = backs[int(rng.integers(len(backs)))]
+        objs = []
+        for _ in range(int(rng.integers(1, cfg.max_objects + 1))):
+            c = classes[int(rng.integers(len(classes)))]
+            objs.append((DATASET_CLASSES.index(c), cuts[c][int(rng.integers(len(cuts[c])))]))
+        scene, labs = compose_one(bg, objs, cfg, rng, render=False)
+        seed = int(rng.integers(1 << 30))
+        before, after = _render_pair(bg, scene, cfg, seed)
+        h, w = bg.shape[:2]
+        boxes = [BBox(int(x1 * w), int(y1 * h), int(x2 * w), int(y2 * h)) for _, (x1, y1, x2, y2) in labs]
+        for b in boxes:
+            writer.add(_pair_crop(before, after, b), "depot", "composee", split_of())
+            writer.add(_pair_crop(after, before, b), "fond", "fantome", split_of())  # objet reparti
+        sizes = [(b.width, b.height) for b in boxes] or [(40, 40)]
+        area = _zone_box(cfg, w, h)
+        avoid = [x.expand(8, w, h) for x in boxes]
+        for b in _random_boxes(rng, area, sizes, avoid, 1):
+            writer.add(_pair_crop(before, before_noise(before, rng), b), "fond", "rien", split_of())
+        for b in _random_boxes(rng, area, sizes, avoid, 1):
+            writer.add(_pair_crop(before, _shadow(before, b, rng), b), "fond", "ombre", split_of())
+        for b in _random_boxes(rng, area, sizes, avoid, 1):
+            lit = np.clip(before.astype(np.float32) * rng.uniform(0.7, 1.3) + rng.uniform(-25, 25), 0, 255)
+            writer.add(_pair_crop(before, lit.astype(np.uint8), b), "fond", "lumiere", split_of())
+
+
+def before_noise(img: np.ndarray, rng) -> np.ndarray:
+    return np.clip(img.astype(np.float32) + rng.normal(0, 2, img.shape), 0, 255).astype(np.uint8)
+
+
+def build_pair_dataset(
+    out: Path,
+    backgrounds: dict[str, list[np.ndarray]],
+    cutouts: dict[str, dict[str, list[np.ndarray]]],
+    cfg: ComposeConfig,
+    n_train: int = 3000,
+    n_test: int = 600,
+    real: list[tuple[np.ndarray, np.ndarray, list[float], str, str]] | None = None,
+    val_share: float = 0.1,
+    seed: int = 0,
+) -> dict:
+    """Paires [avant, après, différence] ; `real` : (avant, après, bbox normalisée, label, source) → test."""
+    rng = np.random.default_rng(seed)
+    writer = _Writer(Path(out))
+
+    def train_or_val() -> str:
+        return "val" if rng.random() < val_share else "train"
+
+    _composed_pairs(writer, backgrounds.get("train", []), cutouts.get("train", {}), cfg, n_train, train_or_val, rng)
+    _composed_pairs(writer, backgrounds.get("test", []), cutouts.get("test", {}), cfg, n_test, lambda: "test", rng)
+    for before, after, bbox, label, source in real or []:
+        h, w = after.shape[:2]
+        if before.shape[:2] != (h, w):
+            before = cv2.resize(before, (w, h))
+        writer.add(_pair_crop(before, after, BBox.from_normalized(bbox, w, h)), label, source, "test")
+    with open(Path(out) / "index.csv", "w", newline="") as f:
+        wr = csv.DictWriter(f, fieldnames=["path", "label", "source", "split"])
+        wr.writeheader()
+        wr.writerows(writer.rows)
+    stats: dict = {}
+    for r in writer.rows:
+        stats.setdefault(r["split"], {}).setdefault(r["label"], 0)
+        stats[r["split"]][r["label"]] += 1
+    return stats

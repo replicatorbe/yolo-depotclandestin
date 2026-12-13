@@ -64,6 +64,7 @@ class CameraConfig(BaseModel):
     analysis_fps: float = Field(2, ge=0.2, le=10)
     zones: list[ZoneConfig]
     rules: RulesConfig = RulesConfig()
+    snapshot_url: str | None = None  # photo HD au moment de confirmer (ex. VAPIX axis-cgi/jpg/image.cgi)
 
     @model_validator(mode="after")
     def _has_watch_zone(self) -> CameraConfig:
@@ -78,6 +79,8 @@ class DetectorConfig(BaseModel):
     confidence: float = Field(0.35, gt=0, lt=1)
     imgsz: int = 640
     judge_model: str | None = None  # classifieur « dépôt / pas dépôt » (scripts/experiment.py)
+    judge_mode: Literal["single", "pair"] = "single"  # pair : le juge compare l'avant et l'après
+    judge_tta: bool = False  # moyenne sur plusieurs variantes de la région
     judge_accept: float = Field(0.7, gt=0, le=1, description="probabilité au-delà : dépôt confirmé")
     judge_reject: float = Field(0.15, ge=0, lt=1, description="en deçà, sans objet reconnu : écarté")
     object_model: str | None = None

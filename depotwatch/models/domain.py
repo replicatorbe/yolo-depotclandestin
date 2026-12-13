@@ -144,6 +144,8 @@ class Deposit:
     clip_path: str | None = None
     note: str | None = None
     verification: str | None = None
+    hd_path: str | None = None
+    author_path: str | None = None
     extra: dict = field(default_factory=dict)
 
     @property
@@ -179,5 +181,7 @@ class Deposit:
             "clip_path": self.clip_path,
             "note": self.note,
             "verification": self.verification,
+            "hd_path": self.hd_path,
+            "author_path": self.author_path,
             "updated_at": iso(self.updated_at),
         }

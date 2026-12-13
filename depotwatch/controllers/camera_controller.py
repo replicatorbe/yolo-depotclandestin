@@ -22,6 +22,7 @@ from depotwatch.services.evidence import EvidenceStore
 from depotwatch.services.frame_buffer import FrameBuffer
 from depotwatch.services.notifier import Notifier
 from depotwatch.services.scene_monitor import SceneMonitor
+from depotwatch.services.snapshot import fetch_snapshot
 from depotwatch.services.video_source import Frame, redact_url
 from depotwatch.views.renderer import render_deposit, render_live
 
@@ -219,13 +220,33 @@ class CameraController:
         assert self.monitor and self.engine
         cand, visit = ev.candidate, ev.visit
         box_f = self.monitor.to_frame(cand.bbox)
-        label, conf = self.detector.classify_region(image, box_f)
-        judge_p = self.judge.prob(image, box_f) if self.judge is not None else None
+        before_ts = (visit.start if visit else cand.first_seen) - timedelta(seconds=3 + self.rules.calm_seconds)
+        before = self.buffer.at_or_before(before_ts)
+        before_img = cv2.imdecode(np.frombuffer(before[1], np.uint8), cv2.IMREAD_COLOR) if before else None
+
+        # photo HD (bonus, jamais bloquante) : l'étiquette du détecteur y est plus sûre
+        hd = fetch_snapshot(self.cfg.snapshot_url) if self.cfg.snapshot_url else None
+        if hd is not None:
+            sy, sx = hd.shape[0] / image.shape[0], hd.shape[1] / image.shape[1]
+            label, conf = self.detector.classify_region(hd, box_f.scale(sx, sy))
+        else:
+            label, conf = self.detector.classify_region(image, box_f)
+
+        judge_p = None
+        if self.judge is not None:
+            if getattr(self.judge, "mode", "single") == "pair" and before_img is not None:
+                judge_p = self.judge.prob_pair(before_img, image, box_f)
+            elif getattr(self.judge, "mode", "single") != "pair":
+                judge_p = self.judge.prob(image, box_f)
         status = decide_status(label, self.verification.unrecognized, judge_p, self.judge_accept, self.judge_reject)
         checks = [ev.verification.summary()] if ev.verification else []
         checks.append(f"modèle : {label_fr(label)} {conf:.2f}" if label else "modèle : objet non reconnu")
+        if hd is not None:
+            checks.append("photo HD")
         if judge_p is not None:
-            checks.append(f"juge : dépôt {judge_p:.2f}")
+            checks.append(
+                f"juge{' avant/après' if getattr(self.judge, 'mode', '') == 'pair' else ''} : dépôt {judge_p:.2f}"
+            )
         summary = " · ".join(checks)
         if status is None:
             self.rejections["judge" if judge_p is not None else "unrecognized"] += 1
@@ -235,8 +256,6 @@ class CameraController:
         appeared = visit.end if visit and visit.end <= cand.first_seen else cand.first_seen
         folder = self.store.folder_for(self.cfg.id, appeared)
 
-        before_ts = (visit.start if visit else cand.first_seen) - timedelta(seconds=3 + self.rules.calm_seconds)
-        before = self.buffer.at_or_before(before_ts)
         clip_start = (visit.start if visit else cand.first_seen) - timedelta(seconds=20)
         clip = self.buffer.range(clip_start, cand.first_seen + timedelta(seconds=20))
         visit_frame = self.buffer.at_or_before(visit.best_frame_ts) if visit and visit.best_frame_ts else None
@@ -263,6 +282,7 @@ class CameraController:
             visit_path=self.store.save_jpeg_bytes(folder, "passage.jpg", visit_frame[1]) if visit_frame else None,
             clip_path=self.store.save_clip(folder, clip, self.rules.buffer_fps),
             verification=summary,
+            hd_path=self.store.save_jpeg(folder, "apres_hd.jpg", hd) if hd is not None else None,
         )
         self.repo.add(dep)
         assert dep.id is not None

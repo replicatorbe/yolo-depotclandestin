@@ -301,6 +301,48 @@ def cmd_benchmark_model(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_timelapse_propose(args: argparse.Namespace) -> int:
+    from depotwatch.config import DetectorConfig
+    from depotwatch.datasets.proposals import import_proposals
+    from depotwatch.datasets.timelapse import TimelapseMiner, load_frames
+    from depotwatch.models.repository import DepositRepository
+    from depotwatch.services.detector import NullDetector, YoloDetector
+    from depotwatch.services.evidence import EvidenceStore
+
+    cfg = _review_config(args)
+    zone = _zone_arg(args)
+    try:
+        d = load_config(args.config).detector
+    except FileNotFoundError:
+        d = DetectorConfig()
+    detector = NullDetector() if args.no_detector else YoloDetector(d.model, d.device, d.confidence, d.imgsz, None)
+    repo, store = DepositRepository(cfg.db_path), EvidenceStore(cfg.evidence_dir)
+    miner = TimelapseMiner(zone, detector, persist=args.persist)
+    frames = load_frames(Path(args.folder))
+    total = 0
+    for i, (ts, path) in enumerate(frames, 1):
+        img = cv2.imread(str(path))
+        if img is None:
+            continue
+        for prop in miner.feed(ts, img):
+            import_proposals(
+                repo,
+                store,
+                args.source,
+                prop.before,
+                prop.after,
+                [prop.bbox],
+                prop.ts,
+                f"time-lapse {prop.ts:%d/%m %H:%M}",
+            )
+            total += 1
+        if i % 500 == 0:
+            print(f"{i}/{len(frames)} images, {total} proposition(s)", flush=True)
+    repo.close()
+    print(f"{total} proposition(s) à valider : depotwatch review --data-dir {cfg.data_dir}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="depotwatch", description="Détection de dépôts clandestins")
     p.add_argument("-c", "--config", help="fichier YAML (défaut : config/config.yaml ou $DEPOTWATCH_CONFIG)")
@@ -342,6 +384,16 @@ def main(argv: list[str] | None = None) -> int:
     mp.add_argument("--kinds", default="static", help="static,dynamic")
     mp.add_argument("--limit", type=int, default=None)
     mp.set_defaults(func=cmd_mivia_propose)
+
+    tp = sub.add_parser("timelapse-propose", help="dépôts persistants dans un time-lapse (images horodatées)")
+    tp.add_argument("folder", help="images AAAA-MM-JJ_HH-MM-SS.jpg")
+    tp.add_argument("--data-dir", default="data-review")
+    tp.add_argument("--zone")
+    tp.add_argument("--camera")
+    tp.add_argument("--persist", type=int, default=3, help="images consécutives exigées")
+    tp.add_argument("--source", default="timelapse")
+    tp.add_argument("--no-detector", action="store_true")
+    tp.set_defaults(func=cmd_timelapse_propose)
 
     ev = sub.add_parser("evaluate", help="mesurer la fiabilité sur des vidéos de référence annotées")
     ev.add_argument("manifest", help="manifeste YAML (voir README)")
