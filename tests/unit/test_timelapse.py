@@ -95,3 +95,24 @@ def test_load_frames_sorted(tmp_path):
         cv2.imwrite(str(p), background()) if name.endswith(".jpg") else p.write_text("x")
     frames = load_frames(tmp_path)
     assert [f[0].minute for f in frames] == [1, 2]
+
+
+def test_persistent_shadow_is_not_proposed():
+    from tests.unit.test_deposit_engine import gravel
+
+    bg = gravel()
+    shadow = bg.copy()
+    x1, y1, x2, y2 = OBJ
+    shadow[y1:y2, x1:x2] = (shadow[y1:y2, x1:x2] * 0.5).astype(np.uint8)
+    assert run([bg] * 10 + [shadow] * 10) == []
+
+
+class LowJudge:
+    def score(self, crop):
+        return 0.01
+
+
+def test_judge_filter_rejects_low_scores():
+    bg = background()
+    frames = [bg] * 10 + [with_rect(bg, OBJ, 230)] * 20
+    assert run(frames, judge=LowJudge(), judge_min=0.05) == []

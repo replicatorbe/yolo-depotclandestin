@@ -22,7 +22,8 @@ import numpy as np
 
 from depotwatch.config import VerificationConfig
 from depotwatch.models.domain import BBox, DetectionKind
-from depotwatch.services.verifier import edge_ratio, similarity
+from depotwatch.services.detector import classification_region
+from depotwatch.services.verifier import edge_ratio, similarity, texture_similarity
 
 NAME = re.compile(r"(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})")
 
@@ -65,6 +66,9 @@ class TimelapseMiner:
         min_area_ratio: float = 0.002,
         global_ratio: float = 0.3,
         analysis_width: int = 960,
+        judge=None,
+        judge_min: float = 0.05,
+        shadow_texture: float = 0.8,
     ):
         self.zone, self.detector = zone, detector
         self.history_n, self.persist, self.gap_reset_s = history, persist, gap_reset_s
@@ -77,6 +81,7 @@ class TimelapseMiner:
         self.mask: np.ndarray | None = None
         self.scale = 1.0
         self.ghost = VerificationConfig().ghost_ratio
+        self.judge, self.judge_min, self.shadow_texture = judge, judge_min, shadow_texture
 
     # -- préparation ---------------------------------------------------------------
     def _prep(self, img: np.ndarray) -> np.ndarray:
@@ -150,7 +155,11 @@ class TimelapseMiner:
                 self.frozen.append([p.bbox, 0])
                 stable = similarity(cur, p.first_gray, p.bbox) >= 0.6
                 ghost = edge_ratio(cur, ref, p.bbox) < 1.0 / self.ghost
-                if stable and not ghost:
+                bw, bh = p.bbox.width // 5, p.bbox.height // 5  # intérieur : sans le bord flou de l'ombre
+                inner = BBox(p.bbox.x1 + bw, p.bbox.y1 + bh, p.bbox.x2 - bw, p.bbox.y2 - bh)
+                tex = texture_similarity(cur, ref, inner) if inner.width > 4 and inner.height > 4 else None
+                shadow = tex is not None and tex >= self.shadow_texture  # ombre ou tache de lumière
+                if stable and not ghost and not shadow:
                     inv = 1.0 / self.scale
                     ih, iw = img.shape[:2]
                     full = BBox(
@@ -159,6 +168,10 @@ class TimelapseMiner:
                         min(iw, int(p.bbox.x2 * inv)),
                         min(ih, int(p.bbox.y2 * inv)),
                     )
+                    if self.judge is not None:
+                        reg = classification_region(full, iw, ih)
+                        if self.judge.score(img[reg.y1 : reg.y2, reg.x1 : reg.x2]) < self.judge_min:
+                            continue
                     out.append(TimelapseProposal(p.first_ts, full, p.before, img))
         self.pending = [p for p in matched if p.count < self.persist]
         for f in self.frozen:

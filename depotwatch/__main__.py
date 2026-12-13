@@ -348,7 +348,12 @@ def cmd_timelapse_propose(args: argparse.Namespace) -> int:
         d = DetectorConfig()
     detector = NullDetector() if args.no_detector else YoloDetector(d.model, d.device, d.confidence, d.imgsz, None)
     repo, store = DepositRepository(cfg.db_path), EvidenceStore(cfg.evidence_dir)
-    miner = TimelapseMiner(zone, detector, persist=args.persist)
+    judge = None
+    if args.judge:
+        from depotwatch.model_benchmark import JudgeScorer
+
+        judge = JudgeScorer(args.judge)
+    miner = TimelapseMiner(zone, detector, persist=args.persist, judge=judge, judge_min=args.judge_min)
     frames = load_frames(Path(args.folder))
     total = 0
     for i, (ts, path) in enumerate(frames, 1):
@@ -487,6 +492,8 @@ def main(argv: list[str] | None = None) -> int:
     tp.add_argument("--camera")
     tp.add_argument("--persist", type=int, default=3, help="images consécutives exigées")
     tp.add_argument("--source", default="timelapse")
+    tp.add_argument("--judge", help="juge pour écarter les régions très improbables")
+    tp.add_argument("--judge-min", type=float, default=0.05)
     tp.add_argument("--no-detector", action="store_true")
     tp.set_defaults(func=cmd_timelapse_propose)
 

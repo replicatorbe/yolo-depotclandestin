@@ -225,10 +225,12 @@ def verify_candidate(
     sim = max((similarity(cur, s.gray, box) for s in snapshots), default=None)
     if sim is not None and sim >= cfg.match_similarity:
         return Verification(False, "already_there", sim, len(snapshots))
-    tex = texture_similarity(cur, ref, box)
+    dx, dy = box.width // 5, box.height // 5  # intérieur de la boîte : sans le bord flou d'une ombre
+    inner = BBox(box.x1 + dx, box.y1 + dy, box.x2 - dx, box.y2 - dy) if box.width > 10 and box.height > 10 else box
+    tex = texture_similarity(cur, ref, inner)
     if tex is not None and tex >= cfg.shadow_texture_similarity:
-        a = cur[box.y1 : box.y2, box.x1 : box.x2]
-        b = ref[box.y1 : box.y2, box.x1 : box.x2]
+        a = cur[inner.y1 : inner.y2, inner.x1 : inner.x2]
+        b = ref[inner.y1 : inner.y2, inner.x1 : inner.x2]
         if abs(float(a.mean()) - float(b.mean())) > 5:
             return Verification(False, "lighting", sim, len(snapshots), texture=tex)
     ce, re_ = _contour_strength(cur, ref, box)
