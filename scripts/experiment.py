@@ -36,7 +36,11 @@ def train(variant: str, args) -> Path:
     project = Path(args.runs).resolve()
     if kind == "judge":
         model = YOLO(f"yolo26{size}-cls.pt")
+        extra = {}
+        if args.pair:  # couches [avant, après, différence] : pas de retouche de couleur qui les mélangerait
+            extra = {"hsv_h": 0.0, "hsv_s": 0.0, "hsv_v": 0.0, "auto_augment": None}
         model.train(
+            **extra,
             data=str(Path(args.regions).resolve()),
             epochs=args.epochs,
             imgsz=224,
@@ -82,6 +86,8 @@ def main() -> int:
     p.add_argument("--device", default="mps")
     p.add_argument("--runs", default="runs/experiment")
     p.add_argument("--skip-train", action="store_true", help="réutiliser les poids déjà entraînés")
+    p.add_argument("--pair", action="store_true", help="jeu de paires avant / après (juge « paire »)")
+    p.add_argument("--best-name", default="judge-best.pt", help="nom du meilleur juge copié dans models/")
     args = p.parse_args()
 
     trained = {}
@@ -110,11 +116,13 @@ def main() -> int:
         out[f"best_{kind}"] = w.name
         src = trained.get(w.name) or next((Path(b) for b in args.baseline if Path(b).name == w.name), None)
         if src is not None:
-            dst = Path("models") / ("judge-best.pt" if kind == "judge" else "depots-best.pt")
+            dst = Path("models") / (args.best_name if kind == "judge" else "depots-best.pt")
             shutil.copyfile(src, dst)
             print(f"meilleur {kind} : {w.name} → {dst}")
     Path("bench").mkdir(exist_ok=True)
-    Path("bench/experiment.json").write_text(json.dumps(out, indent=2, ensure_ascii=False))
+    Path(f"bench/experiment{'-pair' if args.pair else ''}.json").write_text(
+        json.dumps(out, indent=2, ensure_ascii=False)
+    )
     return 0
 
 

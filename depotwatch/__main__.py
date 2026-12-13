@@ -265,17 +265,43 @@ def cmd_build_regions(args: argparse.Namespace) -> int:
                 if img is not None:
                     real.append((img, dep.bbox, label, "mivia" if dep.camera_id == "mivia" else "reel"))
         repo.close()
-    stats = build_region_dataset(
-        Path(args.out),
-        backs,
-        {"train": cut_train, "test": cut_test},
-        cfg,
-        args.n_train,
-        args.n_test,
-        oi,
-        real,
-        seed=args.seed,
-    )
+    if args.pair:
+        from depotwatch.datasets.regions import build_pair_dataset
+
+        pairs = []
+        for data_dir in args.real or []:
+            repo = DepositRepository(Path(data_dir) / "depotwatch.sqlite3")
+            for status, label in ((DepositStatus.TRUE_POSITIVE, "depot"), (DepositStatus.FALSE_POSITIVE, "fond")):
+                for dep in repo.list(limit=100000, status=status.value):
+                    ev = Path(data_dir) / "evidence"
+                    a_img = cv2.imread(str(ev / dep.after_path)) if dep.after_path else None
+                    b_img = cv2.imread(str(ev / dep.before_path)) if dep.before_path else None
+                    if a_img is not None and b_img is not None:
+                        pairs.append((b_img, a_img, dep.bbox, label, "mivia" if dep.camera_id == "mivia" else "reel"))
+            repo.close()
+        stats = build_pair_dataset(
+            Path(args.out),
+            backs,
+            {"train": cut_train, "test": cut_test},
+            cfg,
+            args.n_train,
+            args.n_test,
+            pairs,
+            seed=args.seed,
+        )
+        real = pairs
+    else:
+        stats = build_region_dataset(
+            Path(args.out),
+            backs,
+            {"train": cut_train, "test": cut_test},
+            cfg,
+            args.n_train,
+            args.n_test,
+            oi,
+            real,
+            seed=args.seed,
+        )
     print(
         f"fonds : {len(bg_train)} entraînement / {len(bg_test)} test ; objets : "
         f"{sum(map(len, cut_train.values()))} / {sum(map(len, cut_test.values()))} ; réels : {len(real)}"
@@ -493,6 +519,7 @@ def main(argv: list[str] | None = None) -> int:
     br.add_argument("--real", action="append", help="data_dir dont les dépôts qualifiés vont au test")
     br.add_argument("--out", default="datasets/regions")
     br.add_argument("--seed", type=int, default=0)
+    br.add_argument("--pair", action="store_true", help="paires avant / après (juge « paire »)")
     br.set_defaults(func=cmd_build_regions)
 
     bm = sub.add_parser("benchmark-model", help="comparer des modèles sur le jeu de régions de test")
