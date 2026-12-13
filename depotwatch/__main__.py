@@ -230,6 +230,77 @@ def cmd_mivia_manifest(args: argparse.Namespace) -> int:
     return 0
 
 
+def _zone_arg(args):
+    if args.zone:
+        v = [float(x) for x in args.zone.split(",")]
+        return list(zip(v[::2], v[1::2], strict=True))
+    cam = load_config(args.config).camera(args.camera)
+    return next(z.points for z in cam.zones if z.kind == "watch")
+
+
+def cmd_build_regions(args: argparse.Namespace) -> int:
+    from depotwatch.datasets.compose import ComposeConfig, load_cutouts
+    from depotwatch.datasets.regions import build_region_dataset, split_backgrounds, split_cutouts
+    from depotwatch.models.domain import DepositStatus
+    from depotwatch.models.repository import DepositRepository
+
+    paths = sorted(str(p) for p in Path(args.backgrounds).iterdir() if p.suffix.lower() in (".jpg", ".png"))
+    bg_train, bg_test = split_backgrounds(paths, args.test_days.split(","))
+    backs = {"train": [cv2.imread(p) for p in bg_train], "test": [cv2.imread(p) for p in bg_test]}
+    cut_train, cut_test = split_cutouts(load_cutouts(Path(args.cutouts)), args.test_share)
+    cfg = ComposeConfig(zone=_zone_arg(args), near_px=args.near, far_px=args.far)
+    oi = []
+    if args.openimages:
+        root = Path(args.openimages)
+        oi = [
+            (root / "images" / "train", root / "labels" / "train", "train"),
+            (root / "images" / "val", root / "labels" / "val", "test"),
+        ]
+    real = []
+    for data_dir in args.real or []:
+        repo = DepositRepository(Path(data_dir) / "depotwatch.sqlite3")
+        for status, label in ((DepositStatus.TRUE_POSITIVE, "depot"), (DepositStatus.FALSE_POSITIVE, "fond")):
+            for dep in repo.list(limit=100000, status=status.value):
+                img = cv2.imread(str(Path(data_dir) / "evidence" / dep.after_path)) if dep.after_path else None
+                if img is not None:
+                    real.append((img, dep.bbox, label, "mivia" if dep.camera_id == "mivia" else "reel"))
+        repo.close()
+    stats = build_region_dataset(
+        Path(args.out),
+        backs,
+        {"train": cut_train, "test": cut_test},
+        cfg,
+        args.n_train,
+        args.n_test,
+        oi,
+        real,
+        seed=args.seed,
+    )
+    print(
+        f"fonds : {len(bg_train)} entraînement / {len(bg_test)} test ; objets : "
+        f"{sum(map(len, cut_train.values()))} / {sum(map(len, cut_test.values()))} ; réels : {len(real)}"
+    )
+    for split, v in sorted(stats.items()):
+        print(f"  {split:5s} " + ", ".join(f"{k} {n}" for k, n in sorted(v.items())))
+    return 0
+
+
+def cmd_benchmark_model(args: argparse.Namespace) -> int:
+    import json
+
+    from depotwatch.model_benchmark import DetectorScorer, JudgeScorer, benchmark, report_text
+
+    scorers = [DetectorScorer(p) for p in args.det or []] + [JudgeScorer(p) for p in args.judge or []]
+    if not scorers:
+        print("indiquer au moins un modèle (--det ou --judge)")
+        return 2
+    scores = benchmark(Path(args.index), scorers, args.split)
+    print(report_text(scores))
+    if args.json:
+        Path(args.json).write_text(json.dumps([s.to_dict() for s in scores], indent=2, ensure_ascii=False))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="depotwatch", description="Détection de dépôts clandestins")
     p.add_argument("-c", "--config", help="fichier YAML (défaut : config/config.yaml ou $DEPOTWATCH_CONFIG)")
@@ -287,6 +358,31 @@ def main(argv: list[str] | None = None) -> int:
     mm.add_argument("--only", help="types retenus, ex. static,normal")
     mm.add_argument("--check-actors", action="store_true", help="classer les clips finissant avec une personne")
     mm.set_defaults(func=cmd_mivia_manifest)
+
+    br = sub.add_parser("build-regions", help="jeu de régions « dépôt / pas dépôt » (juge)")
+    br.add_argument("--backgrounds", required=True)
+    br.add_argument("--test-days", required=True, help="jours réservés au test, ex. 2026-11-30,2026-12-01")
+    br.add_argument("--cutouts", required=True)
+    br.add_argument("--test-share", type=float, default=0.2)
+    br.add_argument("--zone")
+    br.add_argument("--camera")
+    br.add_argument("--near", type=float, default=110)
+    br.add_argument("--far", type=float, default=50)
+    br.add_argument("--n-train", type=int, default=3000)
+    br.add_argument("--n-test", type=int, default=600)
+    br.add_argument("--openimages", help="banque YOLO (datasets/depots)")
+    br.add_argument("--real", action="append", help="data_dir dont les dépôts qualifiés vont au test")
+    br.add_argument("--out", default="datasets/regions")
+    br.add_argument("--seed", type=int, default=0)
+    br.set_defaults(func=cmd_build_regions)
+
+    bm = sub.add_parser("benchmark-model", help="comparer des modèles sur le jeu de régions de test")
+    bm.add_argument("--index", default="datasets/regions/index.csv")
+    bm.add_argument("--det", action="append", help="détecteur YOLO (répétable)")
+    bm.add_argument("--judge", action="append", help="classifieur dépôt / pas dépôt (répétable)")
+    bm.add_argument("--split", default="test")
+    bm.add_argument("--json")
+    bm.set_defaults(func=cmd_benchmark_model)
 
     args = p.parse_args(argv)
     _setup_logging(args.verbose)

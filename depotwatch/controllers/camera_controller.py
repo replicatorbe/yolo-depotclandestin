@@ -30,11 +30,29 @@ log = logging.getLogger(__name__)
 LIVE_MAX_WIDTH = 1280
 
 
-def decide_status(label: str | None, unrecognized: str) -> DepositStatus | None:
-    """Avis de la banque d'images : objet de dépôt reconnu → confirmé ; sinon selon le réglage."""
-    if label is not None and classify_label(label) == DetectionKind.OBJECT:
+def decide_status(
+    label: str | None,
+    unrecognized: str,
+    judge_p: float | None = None,
+    accept: float = 0.7,
+    reject: float = 0.15,
+) -> DepositStatus | None:
+    """Décision finale à partir de l'étiquette du détecteur et, s'il existe, de l'avis du juge.
+
+    Sans juge : objet de dépôt reconnu → confirmé ; sinon selon `unrecognized`.
+    Avec juge (probabilité « dépôt ») : confiant → confirmé ; très sûr que non → écarté, ou
+    « à vérifier » si le détecteur reconnaît pourtant un objet (désaccord) ; entre les deux, l'étiquette
+    du détecteur tranche.
+    """
+    recognized = label is not None and classify_label(label) == DetectionKind.OBJECT
+    fallback = {"review": DepositStatus.TO_REVIEW, "alert": DepositStatus.CONFIRMED, "ignore": None}[unrecognized]
+    if judge_p is None:
+        return DepositStatus.CONFIRMED if recognized else fallback
+    if judge_p >= accept:
         return DepositStatus.CONFIRMED
-    return {"review": DepositStatus.TO_REVIEW, "alert": DepositStatus.CONFIRMED, "ignore": None}[unrecognized]
+    if judge_p < reject:
+        return DepositStatus.TO_REVIEW if recognized else None
+    return DepositStatus.CONFIRMED if recognized else fallback
 
 
 @dataclass(slots=True)
@@ -64,9 +82,13 @@ class CameraController:
         store: EvidenceStore,
         notifier: Notifier | None = None,
         verification: VerificationConfig | None = None,
+        judge=None,
+        judge_thresholds: tuple[float, float] = (0.7, 0.15),
     ):
         self.cfg = cfg
         self.verification = verification or VerificationConfig()
+        self.judge = judge
+        self.judge_accept, self.judge_reject = judge_thresholds
         self.source = source
         self.detector = detector
         self.repo = repo
@@ -198,12 +220,15 @@ class CameraController:
         cand, visit = ev.candidate, ev.visit
         box_f = self.monitor.to_frame(cand.bbox)
         label, conf = self.detector.classify_region(image, box_f)
-        status = decide_status(label, self.verification.unrecognized)
+        judge_p = self.judge.prob(image, box_f) if self.judge is not None else None
+        status = decide_status(label, self.verification.unrecognized, judge_p, self.judge_accept, self.judge_reject)
         checks = [ev.verification.summary()] if ev.verification else []
         checks.append(f"modèle : {label_fr(label)} {conf:.2f}" if label else "modèle : objet non reconnu")
+        if judge_p is not None:
+            checks.append(f"juge : dépôt {judge_p:.2f}")
         summary = " · ".join(checks)
         if status is None:
-            self.rejections["unrecognized"] += 1
+            self.rejections["judge" if judge_p is not None else "unrecognized"] += 1
             self.monitor.absorb(gray, cand.bbox)
             log.info("caméra %s : candidat ignoré (objet non reconnu) : %s", self.cfg.id, summary)
             return

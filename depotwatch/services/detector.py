@@ -108,6 +108,11 @@ def classify_label(label: str) -> DetectionKind:
     return DetectionKind.OTHER
 
 
+def classification_region(bbox: BBox, w: int, h: int) -> BBox:
+    """Région soumise aux modèles d'objets : boîte + marge de contexte (identique à l'entraînement)."""
+    return bbox.expand(max(16, bbox.width // 2), w, h)
+
+
 class Detector(Protocol):
     def detect(self, frame: np.ndarray) -> list[Detection]: ...
 
@@ -165,7 +170,7 @@ class YoloDetector:
     def classify_region(self, frame: np.ndarray, bbox: BBox) -> tuple[str | None, float | None]:
         """Cherche l'objet le plus probable dans la région (avec marge)."""
         h, w = frame.shape[:2]
-        region = bbox.expand(max(16, bbox.width // 2), w, h)
+        region = classification_region(bbox, w, h)
         crop = frame[region.y1 : region.y2, region.x1 : region.x2]
         if crop.size == 0:
             return None, None

@@ -26,6 +26,15 @@ def build_detector(cfg: AppConfig, enabled: bool = True) -> Detector:
     return YoloDetector(d.model, d.device, d.confidence, d.imgsz, d.object_model)
 
 
+def build_judge(cfg: AppConfig):
+    """Juge « dépôt / pas dépôt » optionnel (detector.judge_model)."""
+    if not cfg.detector.judge_model:
+        return None
+    from depotwatch.services.judge import Judge
+
+    return Judge(cfg.detector.judge_model, cfg.detector.device)
+
+
 class Application:
     def __init__(self, cfg: AppConfig, detector: Detector | None = None, sources: dict | None = None):
         self.cfg = cfg
@@ -33,6 +42,7 @@ class Application:
         self.repo = DepositRepository(cfg.db_path)
         self.store = EvidenceStore(cfg.evidence_dir)
         self.detector = detector or build_detector(cfg)
+        self.judge = build_judge(cfg) if detector is None or cfg.detector.judge_model else None
         self.notifier = Notifier(
             cfg.notifications, cfg.evidence_dir, cfg.web.public_url, on_result=record_result(self.repo)
         )
@@ -46,6 +56,8 @@ class Application:
                 self.store,
                 self.notifier,
                 cfg.verification,
+                self.judge,
+                (cfg.detector.judge_accept, cfg.detector.judge_reject),
             )
             for cam in cfg.cameras
         }
