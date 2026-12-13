@@ -23,16 +23,19 @@ import numpy as np
 from depotwatch.config import RulesConfig, VerificationConfig
 from depotwatch.models.domain import BBox, Candidate, Detection, DetectionKind, Visit
 from depotwatch.services.scene_monitor import SceneMonitor
-from depotwatch.services.verifier import SceneHistory, Verification, verify_candidate
+from depotwatch.services.image_quality import QualityMonitor
+from depotwatch.services.verifier import Probe, SceneHistory, Verification, crop_for, verify_candidate
 
 MATCH_IOU = 0.3
 OBJECT_PATCH_CHANGED = 0.5  # au-delà : l'objet n'est plus là
 OBJECT_PATCH_STABLE = 0.2  # en deçà : l'objet est toujours là
+PROBE_EVERY = timedelta(seconds=3)  # contrôle de stabilité d'un candidat
 
 
 class SceneState(StrEnum):
     WARMING_UP = "warming_up"
     RELEARNING = "relearning"
+    DEGRADED = "degraded"
     CALM = "calm"
     OCCUPIED = "occupied"
     OFFLINE = "offline"
@@ -41,6 +44,7 @@ class SceneState(StrEnum):
 SCENE_STATE_LABELS = {
     SceneState.WARMING_UP: "apprentissage",
     SceneState.RELEARNING: "réapprentissage",
+    SceneState.DEGRADED: "image dégradée",
     SceneState.CALM: "calme",
     SceneState.OCCUPIED: "occupée",
     SceneState.OFFLINE: "hors ligne",
@@ -81,6 +85,8 @@ class StepResult:
     confirmed: list[ConfirmedEvent] = field(default_factory=list)
     removed: list[int] = field(default_factory=list)
     rejected: list[RejectedEvent] = field(default_factory=list)
+    quality_event: str | None = None
+    quality_reason: str | None = None
     rebaselined: bool = False
     actors: list[Detection] = field(default_factory=list)
     blobs: list[BBox] = field(default_factory=list)
@@ -102,6 +108,9 @@ class DepositEngine:
         self.past_visits: deque[Visit] = deque(maxlen=50)
         self.state = SceneState.WARMING_UP
         self._next_id = 1
+        self.quality = QualityMonitor(rules)
+        self._probes: dict[int, Probe] = {}
+        self._probe_due: dict[int, datetime] = {}
         self._learn_start: datetime | None = None
         self._stable_since: datetime | None = None
         self._last_person: datetime | None = None
@@ -134,12 +143,25 @@ class DepositEngine:
 
         res = StepResult(self.state, actors=actors)
 
+        # 0. qualité d'image : caméra voilée, éblouie ou aveugle → aucune décision
+        q = self.quality.update(gray, ts)
+        res.quality_event, res.quality_reason = q.event, q.reason
+        if q.degraded:
+            self.state = res.state = SceneState.DEGRADED
+            self.candidates.clear()
+            self._missed.clear()
+            self._probes.clear()
+            return res
+        if self.state == SceneState.DEGRADED:  # retour à la normale : la scène a pu changer
+            self._start_relearning(ts)
+
         # 1. apprentissage initial, ou réapprentissage après une coupure du flux
         if gap > self.rules.max_frame_gap_s and self.state not in (SceneState.WARMING_UP, SceneState.RELEARNING):
             self._start_relearning(ts)
         if not self.monitor.has_reference or self.state in (SceneState.WARMING_UP, SceneState.RELEARNING):
             needed = self.rules.warmup_seconds if self.state == SceneState.WARMING_UP else self.rules.relearn_seconds
-            if self._learn(gray, ts, bool(actors), needed):
+            busy = bool(actors) and not self.rules.warmup_ignore_actors
+            if self._learn(gray, ts, busy, needed):
                 self.state = SceneState.CALM
             res.state = self.state
             return res
@@ -181,7 +203,7 @@ class DepositEngine:
             if cand.age(ts) >= self.rules.static_seconds and cand.presence_ratio >= self.rules.min_presence_ratio:
                 self.candidates.remove(cand)
                 self._missed.pop(cand.id, None)
-                check = self._verify(gray, cand)
+                check = self._verify(gray, cand, self._probes.pop(cand.id, None))
                 if check is not None and not check.ok:
                     self.monitor.absorb(gray, cand.bbox)  # rien de nouveau : la référence s'aligne
                     res.rejected.append(RejectedEvent(cand, check, ts))
@@ -192,6 +214,7 @@ class DepositEngine:
 
         protect = [c.bbox.expand(6, w, h) for c in self.candidates] + active_boxes + vehicle_boxes
         protect += [e.candidate.bbox.expand(6, w, h) for e in res.confirmed]
+        self._take_probes(gray, ts)
         self.monitor.blend_reference(gray, self.rules.background_alpha, protect)
         if self.history is not None:
             self.history.maybe_add(gray, ts)
@@ -204,6 +227,7 @@ class DepositEngine:
         self._stable_since = None
         self.candidates.clear()
         self._missed.clear()
+        self._probes.clear()
 
     def _learn(self, gray: np.ndarray, ts: datetime, has_actor: bool, needed: float) -> bool:
         """(Ré)apprend la référence ; vrai quand l'image est restée stable `needed` secondes.
@@ -234,12 +258,30 @@ class DepositEngine:
         self._learn_start = self._stable_since = None
         return True
 
-    def _verify(self, gray: np.ndarray, cand: Candidate) -> Verification | None:
+    def _verify(self, gray: np.ndarray, cand: Candidate, probe: Probe | None) -> Verification | None:
         if self.verification is None or self.history is None or self.monitor.reference is None:
             return None
         guard = timedelta(seconds=self.verification.history_guard_s)
         snaps = self.history.before(cand.first_seen - guard)
-        return verify_candidate(gray, self.monitor.reference, cand.bbox, snaps, self.verification)
+        return verify_candidate(gray, self.monitor.reference, cand.bbox, snaps, self.verification, probe)
+
+    def _take_probes(self, gray: np.ndarray, ts: datetime) -> None:
+        """Image témoin de chaque candidat, prise `stability_probe_s` après son apparition."""
+        if self.verification is None:
+            return
+        alive = {c.id for c in self.candidates}
+        for cid in [k for k in self._probes if k not in alive]:
+            del self._probes[cid]
+            self._probe_due.pop(cid, None)
+        for cand in self.candidates:
+            probe = self._probes.get(cand.id)
+            if probe is None:
+                if cand.age(ts) >= self.verification.stability_probe_s and cand.last_seen == ts:
+                    self._probes[cand.id] = Probe(cand.bbox, crop_for(gray, cand.bbox))
+                    self._probe_due[cand.id] = ts + PROBE_EVERY
+            elif ts >= self._probe_due.get(cand.id, ts):
+                probe.record(gray, self.verification.stability_similarity)
+                self._probe_due[cand.id] = ts + PROBE_EVERY
 
     def _track_visit(self, actors: list[Detection], ts: datetime) -> None:
         if actors:

@@ -6,6 +6,7 @@ import logging
 import queue
 import threading
 import time
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -84,6 +85,7 @@ class CameraController:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._fps_samples: list[float] = []
+        self.rejections: Counter[str] = Counter()  # candidats écartés par raison (évaluation)
         self.events: list[tuple[str, int]] = []  # (« confirmed » | « removed », id) — utile au rejeu
 
     # -- cycle de vie ---------------------------------------------------------
@@ -165,7 +167,18 @@ class CameraController:
 
         if result.rebaselined:
             log.info("caméra %s : changement d'éclairage global, réapprentissage de la référence", self.cfg.id)
+        if result.quality_event == "degraded":
+            log.warning("caméra %s : image dégradée (%s), détection suspendue", self.cfg.id, result.quality_reason)
+        elif result.quality_event == "restored":
+            log.info("caméra %s : image rétablie, réapprentissage", self.cfg.id)
+        if result.quality_event and self.notifier:
+            threading.Thread(
+                target=self.notifier.notify_camera_event,
+                args=(self.cfg.id, self.cfg.name, result.quality_event, result.quality_reason),
+                daemon=True,
+            ).start()
         for rej in result.rejected:
+            self.rejections[rej.reason] += 1
             log.info(
                 "caméra %s : candidat écarté (%s) : %s",
                 self.cfg.id,
@@ -190,6 +203,7 @@ class CameraController:
         checks.append(f"modèle : {label_fr(label)} {conf:.2f}" if label else "modèle : objet non reconnu")
         summary = " · ".join(checks)
         if status is None:
+            self.rejections["unrecognized"] += 1
             self.monitor.absorb(gray, cand.bbox)
             log.info("caméra %s : candidat ignoré (objet non reconnu) : %s", self.cfg.id, summary)
             return

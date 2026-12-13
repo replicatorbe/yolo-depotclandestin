@@ -48,6 +48,9 @@ class RulesConfig(BaseModel):
     )
     relearn_max_seconds: float = Field(180, gt=0, description="réapprentissage : délai maximal avant de reprendre")
     max_frame_gap_s: float = Field(30, gt=0, description="coupure du flux au-delà de laquelle on réapprend")
+    degraded_seconds: float = Field(120, gt=0, description="durée d'image dégradée (buée, éblouissement) avant alerte")
+    quality_learn_s: float = Field(120, ge=0, description="apprentissage de la qualité normale de l'image")
+    warmup_ignore_actors: bool = Field(False, description="apprendre la référence même si une personne est visible")
     actor_margin_ratio: float = Field(0.15, ge=0, le=1, description="élargissement de la zone pour les acteurs")
     buffer_minutes: float = Field(15, gt=0, le=120)
     buffer_fps: float = Field(1, gt=0, le=5)
@@ -119,6 +122,7 @@ class TcpConfig(BaseModel):
 
 
 class NotificationsConfig(BaseModel):
+    camera_events: bool = Field(False, description="prévenir aussi d'une image dégradée (buée, éblouissement)")
     webhook: WebhookConfig = WebhookConfig()
     email: EmailConfig = EmailConfig()
     tcp: TcpConfig = TcpConfig()
@@ -133,6 +137,11 @@ class VerificationConfig(BaseModel):
     history_guard_s: float = Field(20, ge=0, description="instantanés ignorés juste avant l'apparition")
     match_similarity: float = Field(0.75, gt=0, le=1, description="au-delà : la région était déjà ainsi avant")
     ghost_ratio: float = Field(1.5, gt=1, description="contour plus marqué dans la référence : fantôme")
+    shadow_texture_similarity: float = Field(
+        0.8, gt=0, le=1, description="texture du sol conservée, seule la luminosité change : ombre ou reflet"
+    )
+    stability_probe_s: float = Field(30, gt=0, description="image témoin du candidat prise après ce délai")
+    stability_similarity: float = Field(0.7, gt=0, le=1, description="en deçà : contenu instable (reflet, feuillage)")
     unrecognized: Literal["review", "alert", "ignore"] = Field(
         "review", description="objet non reconnu par le modèle : à vérifier, alerte ou ignoré"
     )

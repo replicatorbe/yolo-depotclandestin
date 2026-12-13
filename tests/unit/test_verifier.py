@@ -3,7 +3,15 @@ from datetime import timedelta
 import numpy as np
 
 from depotwatch.models.domain import BBox
-from depotwatch.services.verifier import SceneHistory, edge_ratio, similarity, verify_candidate
+from depotwatch.services.verifier import (
+    Probe,
+    SceneHistory,
+    crop_for,
+    edge_ratio,
+    similarity,
+    texture_similarity,
+    verify_candidate,
+)
 from tests.conftest import T0, background, with_rect
 
 BOX = BBox(100, 220, 160, 280)
@@ -83,3 +91,38 @@ def test_verify_accepts_real_object(verification):
     v = verify_candidate(obj, bg, BOX, h.snapshots, verification)
     assert v.ok and v.reason == "new"
     assert "nouveau" in v.summary()
+
+
+# --- 004 : ombre / éclairage et stabilité ---------------------------------------------------
+
+
+def shadowed(img, box, factor=0.6):
+    out = img.copy()
+    out[box.y1 : box.y2, box.x1 : box.x2] *= factor
+    return out
+
+
+def test_texture_similarity_shadow_vs_object():
+    bg = gray(background())
+    assert texture_similarity(shadowed(bg, BOX), bg, BOX) > 0.9
+    obj = gray(with_rect(background(), (BOX.x1, BOX.y1, BOX.x2, BOX.y2), 230))
+    assert texture_similarity(obj, bg, BOX) is None  # objet uni : pas de conclusion par la texture
+    noisy_obj = gray(background(seed=7))  # autre texture
+    assert texture_similarity(noisy_obj, bg, BOX) < 0.3
+
+
+def test_verify_rejects_shadow(verification):
+    bg = gray(background())
+    v = verify_candidate(shadowed(bg, BOX), bg, BOX, [], verification)
+    assert not v.ok and v.reason == "lighting"
+
+
+def test_verify_rejects_unstable_candidate(verification):
+    bg = gray(background())
+    first = gray(with_rect(background(), (BOX.x1, BOX.y1, BOX.x2, BOX.y2), 230))
+    now = gray(with_rect(background(), (BOX.x1, BOX.y1, BOX.x2, BOX.y2), 30))
+    probe = Probe(BOX, crop_for(first, BOX))
+    assert not verify_candidate(now, bg, BOX, [], verification, probe).ok
+    assert verify_candidate(now, bg, BOX, [], verification, probe).reason == "unstable"
+    stable = Probe(BOX, crop_for(now, BOX))
+    assert verify_candidate(now, bg, BOX, [], verification, stable).ok

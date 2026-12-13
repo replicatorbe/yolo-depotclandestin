@@ -25,6 +25,7 @@ from depotwatch.config import VerificationConfig
 from depotwatch.models.domain import BBox
 
 FLAT_STD = 4.0  # en deçà : région uniforme, corrélation non significative
+TEXTURE_STD = 2.0  # texture minimale pour juger « ombre » (une ombre réduit aussi le contraste)
 EDGE_DIFF = 20  # différence de niveau de gris délimitant la région changée
 MIN_REF_EDGE = 4.0  # contour de référence minimal pour conclure à un fantôme
 CONTEXT = 0.25  # agrandissement de la boîte pour la correspondance (texture du sol)
@@ -65,6 +66,38 @@ def _crop(img: np.ndarray, box: BBox, ratio: float) -> np.ndarray:
     return img[b.y1 : b.y2, b.x1 : b.x2].astype(np.float32)
 
 
+def _outer(box: BBox, w: int, h: int) -> BBox:
+    return box.expand(max(4, int(max(box.width, box.height) * CONTEXT)), w, h)
+
+
+def crop_for(img: np.ndarray, box: BBox) -> np.ndarray:
+    """Région élargie (boîte + pourtour) utilisée pour les comparaisons."""
+    h, w = img.shape[:2]
+    o = _outer(box, w, h)
+    return img[o.y1 : o.y2, o.x1 : o.x2].astype(np.float32).copy()
+
+
+def _inner_mask(box: BBox, shape: tuple[int, ...], img_w: int, img_h: int) -> np.ndarray:
+    o = _outer(box, img_w, img_h)
+    inner = np.zeros(shape[:2], dtype=bool)
+    inner[box.y1 - o.y1 : box.y2 - o.y1, box.x1 - o.x1 : box.x2 - o.x1] = True
+    return inner
+
+
+def _compare(a: np.ndarray, b: np.ndarray, inner: np.ndarray) -> float:
+    """Part des pixels de la boîte inchangés, après compensation d'éclairage estimée sur le pourtour."""
+    if a.shape != b.shape or a.size == 0 or not inner.any():
+        return 0.0
+    ring = ~inner
+    if ring.any() and float(b[ring].std()) >= FLAT_STD and float(a[ring].std()) >= FLAT_STD:
+        gain = float(np.clip(a[ring].std() / b[ring].std(), 0.5, 2.0))
+    else:
+        gain = 1.0
+    offset = float(a[ring].mean() - gain * b[ring].mean()) if ring.any() else 0.0
+    changed = np.abs(a[inner] - (gain * b[inner] + offset)) > EDGE_DIFF
+    return 1.0 - float(changed.mean())
+
+
 def similarity(cur: np.ndarray, other: np.ndarray, box: BBox) -> float:
     """Part des pixels de la région restés identiques entre deux images, dans [0, 1].
 
@@ -74,24 +107,54 @@ def similarity(cur: np.ndarray, other: np.ndarray, box: BBox) -> float:
     la différence (un objet ajouté sur un tas existant reste visible).
     """
     h, w = cur.shape[:2]
-    m = max(4, int(max(box.width, box.height) * CONTEXT))
-    outer = box.expand(m, w, h)
-    a = cur[outer.y1 : outer.y2, outer.x1 : outer.x2].astype(np.float32)
-    b = other[outer.y1 : outer.y2, outer.x1 : outer.x2].astype(np.float32)
+    a, b = crop_for(cur, box), crop_for(other, box)
+    return _compare(a, b, _inner_mask(box, a.shape, w, h))
+
+
+def texture_similarity(cur: np.ndarray, ref: np.ndarray, box: BBox) -> float | None:
+    """Corrélation de texture dans la boîte (insensible à la luminosité) ; None si une région est uniforme.
+
+    Une ombre ou une tache de lumière garde le motif du sol (corrélation élevée) ; un objet le masque.
+    """
+    a = cur[box.y1 : box.y2, box.x1 : box.x2].astype(np.float32)
+    b = ref[box.y1 : box.y2, box.x1 : box.x2].astype(np.float32)
     if a.shape != b.shape or a.size == 0:
-        return 0.0
-    inner = np.zeros(a.shape, dtype=bool)
-    inner[box.y1 - outer.y1 : box.y2 - outer.y1, box.x1 - outer.x1 : box.x2 - outer.x1] = True
-    ring = ~inner
-    if not inner.any():
-        return 0.0
-    if ring.any() and float(b[ring].std()) >= FLAT_STD and float(a[ring].std()) >= FLAT_STD:
-        gain = float(np.clip(a[ring].std() / b[ring].std(), 0.5, 2.0))
-    else:
-        gain = 1.0
-    offset = float(a[ring].mean() - gain * b[ring].mean()) if ring.any() else 0.0
-    changed = np.abs(a[inner] - (gain * b[inner] + offset)) > EDGE_DIFF
-    return 1.0 - float(changed.mean())
+        return None
+    sa, sb = float(a.std()), float(b.std())
+    if sa < TEXTURE_STD or sb < TEXTURE_STD:
+        return None
+    return float(((a - a.mean()) * (b - b.mean())).mean() / (sa * sb))
+
+
+UNSTABLE_SHARE = 0.3  # part maximale de contrôles où le contenu diffère de l'image témoin
+MIN_CHECKS = 3
+
+
+@dataclass(slots=True)
+class Probe:
+    """Image témoin d'un candidat, prise peu après son apparition, et contrôles réguliers.
+
+    Le contenu d'un objet immobile reste identique à l'image témoin ; un reflet, du feuillage
+    ou une flaque qui évolue s'en écarte souvent.
+    """
+
+    box: BBox
+    crop: np.ndarray
+    checks: int = 0
+    mismatches: int = 0
+
+    def score(self, gray: np.ndarray) -> float:
+        h, w = gray.shape[:2]
+        now = crop_for(gray, self.box)
+        return _compare(now, self.crop, _inner_mask(self.box, now.shape, w, h))
+
+    def record(self, gray: np.ndarray, threshold: float) -> None:
+        self.checks += 1
+        self.mismatches += int(self.score(gray) < threshold)
+
+    @property
+    def unstable_share(self) -> float:
+        return self.mismatches / self.checks if self.checks else 0.0
 
 
 def _edges(img: np.ndarray) -> np.ndarray:
@@ -125,10 +188,12 @@ def edge_ratio(cur: np.ndarray, ref: np.ndarray, box: BBox) -> float:
 @dataclass(slots=True)
 class Verification:
     ok: bool
-    reason: str  # new | already_there | ghost | skipped
+    reason: str  # new | already_there | lighting | ghost | unstable
     similarity: float | None = None
     snapshots: int = 0
     edge_ratio: float | None = None
+    texture: float | None = None
+    stability: float | None = None
 
     def summary(self) -> str:
         parts = []
@@ -138,20 +203,42 @@ class Verification:
             parts.append(f"nouveau (similarité max {self.similarity:.2f} sur {self.snapshots} instantanés)")
         else:
             parts.append("pas d'historique")
+        if self.reason == "lighting":
+            parts.append(f"ombre ou reflet (texture du sol conservée {self.texture:.2f})")
         if self.edge_ratio is not None:
             kind = "fantôme" if self.reason == "ghost" else "objet"
             parts.append(f"contour {kind} (×{self.edge_ratio:.1f})")
+        if self.stability is not None:
+            kind = "instable" if self.reason == "unstable" else "stable"
+            parts.append(f"contenu {kind} ({self.stability:.2f})")
         return " · ".join(parts)
 
 
 def verify_candidate(
-    cur: np.ndarray, ref: np.ndarray, box: BBox, snapshots: list[Snapshot], cfg: VerificationConfig
+    cur: np.ndarray,
+    ref: np.ndarray,
+    box: BBox,
+    snapshots: list[Snapshot],
+    cfg: VerificationConfig,
+    probe: Probe | None = None,
 ) -> Verification:
     sim = max((similarity(cur, s.gray, box) for s in snapshots), default=None)
     if sim is not None and sim >= cfg.match_similarity:
         return Verification(False, "already_there", sim, len(snapshots))
+    tex = texture_similarity(cur, ref, box)
+    if tex is not None and tex >= cfg.shadow_texture_similarity:
+        a = cur[box.y1 : box.y2, box.x1 : box.x2]
+        b = ref[box.y1 : box.y2, box.x1 : box.x2]
+        if abs(float(a.mean()) - float(b.mean())) > 5:
+            return Verification(False, "lighting", sim, len(snapshots), texture=tex)
     ce, re_ = _contour_strength(cur, ref, box)
     ratio = (ce + 1.0) / (re_ + 1.0)
     if re_ > MIN_REF_EDGE and ratio < 1.0 / cfg.ghost_ratio:
-        return Verification(False, "ghost", sim, len(snapshots), ratio)
-    return Verification(True, "new", sim, len(snapshots), ratio)
+        return Verification(False, "ghost", sim, len(snapshots), ratio, texture=tex)
+    stab = None
+    if probe is not None:
+        stab = probe.score(cur)
+        flickers = probe.checks >= MIN_CHECKS and probe.unstable_share > UNSTABLE_SHARE
+        if stab < cfg.stability_similarity or flickers:
+            return Verification(False, "unstable", sim, len(snapshots), ratio, texture=tex, stability=stab)
+    return Verification(True, "new", sim, len(snapshots), ratio, texture=tex, stability=stab)

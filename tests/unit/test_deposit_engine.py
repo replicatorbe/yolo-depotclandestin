@@ -21,6 +21,7 @@ class Sim:
         self.confirmed = []
         self.removed = []
         self.rejected = []
+        self.quality_events = []
         self.states = []
 
     def run(self, frame, seconds, detections=()):
@@ -33,6 +34,8 @@ class Sim:
                 self.engine.add_active(len(self.confirmed), ev.candidate.bbox, gray)
             self.removed += res.removed
             self.rejected += res.rejected
+            if res.quality_event:
+                self.quality_events.append(res.quality_event)
         self.t += timedelta(seconds=seconds)
         return self
 
@@ -226,3 +229,50 @@ def test_region_matching_history_is_rejected(zones, rules, verification):
     sim.run(bg, 100)
     assert sim.confirmed == []
     assert any(r.reason == "already_there" for r in sim.rejected)
+
+
+# --- 004 : ombre, stabilité, image dégradée ------------------------------------------------
+
+
+def gravel(seed=3):
+    """Sol texturé comme du gravier de jour (écart-type ≈ 6 après prétraitement, mesuré sur site)."""
+    rng = np.random.default_rng(seed)
+    base = background()[:, :, 0].astype(np.float32)
+    g = np.clip(base + rng.normal(0, 22, base.shape), 0, 255).astype(np.uint8)
+    return np.dstack([g, g, g])
+
+
+def test_moving_shadow_is_not_a_deposit(zones, rules, verification):
+    bg = gravel()
+    shadow = bg.copy()
+    x1, y1, x2, y2 = OBJ
+    shadow[y1:y2, x1:x2] = (shadow[y1:y2, x1:x2] * 0.55).astype(np.uint8)
+    sim = Sim(zones, rules, verification).run(bg, 30)
+    sim.run(shadow, 100)
+    assert sim.confirmed == []
+    assert any(r.reason == "lighting" for r in sim.rejected)
+
+
+def test_flickering_region_is_rejected_as_unstable(zones, rules, verification):
+    bg = background()
+    a, b = with_rect(bg, OBJ, 230), with_rect(bg, OBJ, 25)
+    sim = Sim(zones, rules, verification).run(bg, 30)
+    for _ in range(10):  # le contenu change toutes les 5 s
+        sim.run(a, 5).run(b, 5)
+    assert sim.confirmed == []
+    assert any(r.reason == "unstable" for r in sim.rejected)
+
+
+def test_no_confirmation_while_image_is_degraded(zones, rules, verification):
+    import cv2
+
+    bg, dirty = background(), with_rect(background(), OBJ, 230)
+    sim = Sim(zones, rules, verification).run(bg, 40)
+    fog = cv2.GaussianBlur(dirty, (0, 0), 12)
+    fog = cv2.addWeighted(fog, 0.3, np.full_like(fog, 128), 0.7, 0)
+    sim.run(fog, 150)
+    assert SceneState.DEGRADED in sim.states
+    assert sim.confirmed == []
+    sim.run(bg, 60)  # retour à la normale
+    assert sim.states[-1] in (SceneState.CALM, SceneState.RELEARNING)
+    assert any(e == "degraded" for e in sim.quality_events) and any(e == "restored" for e in sim.quality_events)

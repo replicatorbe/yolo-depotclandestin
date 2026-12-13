@@ -58,12 +58,14 @@ def rules() -> RulesConfig:
         relearn_seconds=5,
         relearn_max_seconds=60,
         max_frame_gap_s=20,
+        degraded_seconds=20,
+        quality_learn_s=10,
     )
 
 
 @pytest.fixture
 def verification() -> VerificationConfig:
-    return VerificationConfig(history_interval_s=10, history_minutes=10, history_guard_s=5)
+    return VerificationConfig(history_interval_s=10, history_minutes=10, history_guard_s=5, stability_probe_s=10)
 
 
 def times(start: datetime, seconds: float, fps: float = 2.0):

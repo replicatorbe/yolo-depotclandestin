@@ -83,6 +83,50 @@ class Notifier:
                 self.on_result(dep.id, name, error is None, error)
         return results
 
+    def notify_camera_event(self, camera_id: str, camera_name: str, event: str, reason: str | None) -> dict[str, bool]:
+        """Image dégradée / rétablie (webhook et courriel), si `camera_events` est activé."""
+        if not self.cfg.camera_events:
+            return {}
+        what = f"image dégradée ({reason})" if event == "degraded" else "image rétablie"
+        payload = {
+            "event": f"camera.{event}",
+            "camera_id": camera_id,
+            "camera_name": camera_name,
+            "reason": reason,
+            "at": datetime.now().astimezone().isoformat(),
+            "text": f"Caméra {camera_name} : {what} — la détection des dépôts est suspendue"
+            if event == "degraded"
+            else f"Caméra {camera_name} : {what} — détection rétablie",
+        }
+        results: dict[str, bool] = {}
+        for name, enabled, send in (
+            ("webhook", self.cfg.webhook.enabled, lambda: self._webhook(payload)),
+            ("email", self.cfg.email.enabled, lambda: self._email_text(f"[DepotWatch] {payload['text']}", payload)),
+        ):
+            if not enabled:
+                continue
+            try:
+                send()
+                results[name] = True
+            except Exception as exc:  # noqa: BLE001
+                log.warning("notification %s échouée : %s", name, exc)
+                results[name] = False
+        return results
+
+    def _email_text(self, subject: str, payload: dict) -> None:
+        c = self.cfg.email
+        if not (c.host and c.sender and c.recipients):
+            raise ValueError("email.host, email.sender et email.recipients sont requis")
+        msg = EmailMessage()
+        msg["Subject"], msg["From"], msg["To"] = subject, c.sender, ", ".join(c.recipients)
+        msg.set_content(payload["text"] + "\n\nMessage automatique DepotWatch.")
+        with smtplib.SMTP(c.host, c.port, timeout=20) as smtp:
+            if c.starttls:
+                smtp.starttls()
+            if c.username and c.password:
+                smtp.login(c.username, c.password)
+            smtp.send_message(msg)
+
     def _webhook(self, payload: dict) -> None:
         url = self.cfg.webhook.url
         if not url:

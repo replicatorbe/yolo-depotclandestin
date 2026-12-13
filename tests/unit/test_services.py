@@ -158,3 +158,30 @@ def test_evidence_folders_are_unique_for_same_second(tmp_path):
     (a / "apres.jpg").write_bytes(b"x")
     b = store.folder_for("cam1", ts)
     assert a != b and b.name == "065520_2"
+
+
+def test_camera_event_sent_only_when_enabled():
+    received = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.handle_request, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_port}/hook"
+    off = Notifier(NotificationsConfig.model_validate({"webhook": {"enabled": True, "url": url}}), None, None)
+    assert off.notify_camera_event("cam1", "Bulle", "degraded", "image floue ou voilée") == {}
+    on = Notifier(
+        NotificationsConfig.model_validate({"camera_events": True, "webhook": {"enabled": True, "url": url}}),
+        None,
+        None,
+    )
+    assert on.notify_camera_event("cam1", "Bulle", "degraded", "image floue ou voilée") == {"webhook": True}
+    assert received[0]["event"] == "camera.degraded" and "voilée" in received[0]["text"]
+    srv.server_close()
