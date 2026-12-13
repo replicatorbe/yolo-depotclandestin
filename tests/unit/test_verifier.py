@@ -126,3 +126,13 @@ def test_verify_rejects_unstable_candidate(verification):
     assert verify_candidate(now, bg, BOX, [], verification, probe).reason == "unstable"
     stable = Probe(BOX, crop_for(now, BOX))
     assert verify_candidate(now, bg, BOX, [], verification, stable).ok
+
+
+def test_similarity_robust_to_jpeg_smoothing():
+    """Une image et sa version JPEG du tampon (grain lissé) doivent être jugées identiques."""
+    import cv2
+
+    img = with_rect(background(), (BOX.x1, BOX.y1, BOX.x2, BOX.y2), 230)
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 72])
+    jpg = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+    assert similarity(gray(img), gray(jpg), BOX) > 0.9

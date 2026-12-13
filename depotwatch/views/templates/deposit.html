@@ -7,7 +7,11 @@
 </div>
 
 <div class="evidence">
-  {% for title, path in [("Avant", d.before_path), ("Après", d.after_path), ("Passage", d.visit_path), ("Zone de l'objet", d.annotated_path), ("Photo HD", d.hd_path), ("Auteur probable", d.author_path)] %}
+  {% if d.timeline_path %}
+  <figure class="timeline-strip"><a href="/evidence/{{ d.timeline_path }}"><img src="/evidence/{{ d.timeline_path }}" alt="Frise avant / après" style="width:100%"></a>
+    <figcaption>Gros plans de la zone avant le fait (−10 min, −3 min, −30 s) et après</figcaption></figure>
+  {% endif %}
+  {% for title, path in [("Avant (−3 min)", d.before_path), ("Après", d.after_path), ("Passage", d.visit_path), ("Zone de l'objet", d.annotated_path), ("Photo HD", d.hd_path), ("Auteur probable", d.author_path)] %}
   {% if path %}
   <figure>
     <a href="/evidence/{{ path }}" target="_blank"><img src="/evidence/{{ path }}" alt="{{ title }}"></a>

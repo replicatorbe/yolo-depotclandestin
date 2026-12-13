@@ -14,6 +14,7 @@ detector:
   judge_model: null           # juge « dépôt / pas dépôt » (scripts/experiment.py → models/judge-best.pt)
   judge_accept: 0.7           # probabilité au-delà : dépôt confirmé
   judge_reject: 0.15          # en deçà, sans objet reconnu : candidat écarté
+  judge_link_min: 0.25        # un passage au contact ne confirme que si le juge atteint au moins ce score
 
 web:
   host: 127.0.0.1             # 0.0.0.0 pour ouvrir au réseau (identifiants alors obligatoires)
@@ -87,4 +88,5 @@ cameras:
       relearn_max_seconds: 180  # … mais pas plus longtemps (la caméra ne reste pas aveugle)
       max_frame_gap_s: 30       # coupure du flux au-delà de laquelle la référence est réapprise
       degraded_seconds: 120     # image voilée / éblouie / noire depuis ce délai : détection suspendue
+      before_offsets_s: [600, 180, 30]   # images d'avant l'apparition (frise de la fiche) ; « Avant » = −3 min
       buffer_minutes: 15

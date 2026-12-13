@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS deposits (
     verification TEXT,
     hd_path TEXT,
     author_path TEXT,
-    plate_verdict TEXT
+    plate_verdict TEXT,
+    timeline_path TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_deposits_camera ON deposits(camera_id, confirmed_at);
 CREATE TABLE IF NOT EXISTS plates (
@@ -116,6 +117,7 @@ _COLUMNS = (
     "hd_path",
     "author_path",
     "plate_verdict",
+    "timeline_path",
 )
 
 
@@ -231,6 +233,7 @@ class DepositRepository:
             d.hd_path,
             d.author_path,
             d.plate_verdict,
+            d.timeline_path,
         )
 
     @staticmethod
@@ -259,6 +262,7 @@ class DepositRepository:
             hd_path=row["hd_path"],
             author_path=row["author_path"],
             plate_verdict=row["plate_verdict"],
+            timeline_path=row["timeline_path"],
         )
 
     def add(self, d: Deposit) -> Deposit:

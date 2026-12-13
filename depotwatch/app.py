@@ -58,7 +58,7 @@ class Application:
                 self.notifier,
                 cfg.verification,
                 self.judge,
-                (cfg.detector.judge_accept, cfg.detector.judge_reject),
+                (cfg.detector.judge_accept, cfg.detector.judge_reject, cfg.detector.judge_link_min),
                 cfg.plates if cfg.plates.enabled else None,
             )
             for cam in cfg.cameras

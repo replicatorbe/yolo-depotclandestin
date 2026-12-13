@@ -50,6 +50,9 @@ class RulesConfig(BaseModel):
     max_frame_gap_s: float = Field(30, gt=0, description="coupure du flux au-delà de laquelle on réapprend")
     degraded_seconds: float = Field(120, gt=0, description="durée d'image dégradée (buée, éblouissement) avant alerte")
     quality_learn_s: float = Field(120, ge=0, description="apprentissage de la qualité normale de l'image")
+    before_offsets_s: list[float] = Field(
+        default_factory=lambda: [600.0, 180.0, 30.0], description="images d'avant (s avant l'apparition)"
+    )
     track_max_missing_s: float = Field(3, gt=0, description="absence tolérée d'un acteur suivi (occultation)")
     link_window_s: float = Field(60, ge=0, description="délai max entre le départ de l'auteur et l'apparition")
     warmup_ignore_actors: bool = Field(False, description="apprendre la référence même si une personne est visible")
@@ -85,6 +88,7 @@ class DetectorConfig(BaseModel):
     judge_tta: bool = False  # moyenne sur plusieurs variantes de la région
     judge_accept: float = Field(0.7, gt=0, le=1, description="probabilité au-delà : dépôt confirmé")
     judge_reject: float = Field(0.15, ge=0, lt=1, description="en deçà, sans objet reconnu : écarté")
+    judge_link_min: float = Field(0.25, ge=0, le=1, description="juge minimal pour qu'un passage confirme")
     object_model: str | None = None
 
 

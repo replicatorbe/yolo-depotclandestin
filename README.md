@@ -34,10 +34,14 @@ Un dépôt n'est pas reconnu par sa forme (les objets sont trop variés) mais pa
    **instables** (feuillage, reflets, flaques : contenu qui change pendant l'observation).
    Une **image dégradée** (buée sur le dôme, éblouissement, image noire) suspend la détection et
    s'affiche dans l'interface ; un événement peut être envoyé (`notifications.camera_events`).
-6. **Preuves** : image avant le passage, image après, image du passage (personne/véhicule),
+6. **Avant le fait** : la fiche montre la zone 10 min, 3 min et 30 s avant l'apparition puis après (frise de
+   gros plans). Si un véhicule cachait la zone, la zone est comparée à une image d'avant ce véhicule : un
+   objet déjà là n'est pas un dépôt ; sans image d'avant (véhicule garé dès le démarrage), le dépôt reste
+   « à vérifier ».
+7. **Preuves** : image avant le passage, image après, image du passage (personne/véhicule),
    image annotée, séquence MP4 du passage. Le type d'objet est estimé si possible (« valise »,
    « pneu »…).
-7. **Suivi** : quand l'objet disparaît, l'alerte passe automatiquement à « enlevé ».
+8. **Suivi** : quand l'objet disparaît, l'alerte passe automatiquement à « enlevé ».
 
 ```
 RTSP ──► VideoSource ──► CameraController ──► Detector (YOLO) ─┐

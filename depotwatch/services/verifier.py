@@ -89,11 +89,15 @@ def _compare(a: np.ndarray, b: np.ndarray, inner: np.ndarray) -> float:
     if a.shape != b.shape or a.size == 0 or not inner.any():
         return 0.0
     ring = ~inner
-    if ring.any() and float(b[ring].std()) >= FLAT_STD and float(a[ring].std()) >= FLAT_STD:
-        gain = float(np.clip(a[ring].std() / b[ring].std(), 0.5, 2.0))
+    # éclairage : rapport des luminosités moyennes du pourtour (multiplicatif). Le rapport des écarts-types était
+    # faussé par le grain : la compression JPEG du tampon le lisse, et deux images identiques semblaient différentes.
+    if ring.any() and float(b[ring].mean()) > 8 and float(a[ring].mean()) > 8:
+        ma, mb = float(np.median(a[ring])), float(np.median(b[ring]))
+        gain = float(np.clip(ma / max(1.0, mb), 0.5, 2.0))
+        offset = ma - gain * mb  # nul sauf si le gain est borné (très grand écart d'éclairage)
     else:
         gain = 1.0
-    offset = float(a[ring].mean() - gain * b[ring].mean()) if ring.any() else 0.0
+        offset = float(a[ring].mean() - b[ring].mean()) if ring.any() else 0.0
     changed = np.abs(a[inner] - (gain * b[inner] + offset)) > EDGE_DIFF
     return 1.0 - float(changed.mean())
 

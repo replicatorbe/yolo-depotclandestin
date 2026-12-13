@@ -26,6 +26,7 @@ from depotwatch.services.scene_monitor import SceneMonitor
 from depotwatch.services.snapshot import fetch_snapshot
 from depotwatch.services.tracker import Tracker, author_for
 from depotwatch.services.vehicle_match import ReadInfo, VehicleVisit, color_signature, match_vehicle, verdict_summary
+from depotwatch.services.verifier import similarity
 from depotwatch.services.video_source import Frame, redact_url
 from depotwatch.views.renderer import render_deposit, render_live
 
@@ -33,6 +34,10 @@ log = logging.getLogger(__name__)
 
 LIVE_MAX_WIDTH = 1280
 LIVE_VIEW_TTL_S = 10.0  # après une demande, l'image en direct est tenue à jour pendant ce délai
+
+
+def _offset_label(seconds: float) -> str:
+    return f"−{int(seconds // 60)} min" if seconds >= 60 else f"−{int(seconds)} s"
 
 
 def box_in_image(box_frame: BBox, frame_wh: tuple[int, int], img: np.ndarray) -> BBox:
@@ -49,6 +54,7 @@ def decide_status(
     accept: float = 0.7,
     reject: float = 0.15,
     linked: bool | None = None,
+    link_min: float = 0.0,
 ) -> DepositStatus | None:
     """Décision finale à partir de l'étiquette du détecteur et, s'il existe, de l'avis du juge.
 
@@ -65,7 +71,7 @@ def decide_status(
         return DepositStatus.CONFIRMED
     if judge_p < reject:
         return DepositStatus.TO_REVIEW if recognized else None
-    if recognized or linked:  # zone intermédiaire : un objet reconnu ou un passage au contact tranche
+    if recognized or (linked and judge_p >= link_min):  # zone intermédiaire : objet reconnu ou passage au contact
         return DepositStatus.CONFIRMED
     return fallback
 
@@ -98,7 +104,7 @@ class CameraController:
         notifier: Notifier | None = None,
         verification: VerificationConfig | None = None,
         judge=None,
-        judge_thresholds: tuple[float, float] = (0.7, 0.15),
+        judge_thresholds: tuple[float, ...] = (0.7, 0.15, 0.25),
         plates=None,
     ):
         self.cfg = cfg
@@ -108,7 +114,9 @@ class CameraController:
         self.plates_cfg = plates  # None : lecture de plaques désactivée
         self._clip_threads: list[threading.Thread] = []
         self._departed: set[int] = set()
-        self.judge_accept, self.judge_reject = judge_thresholds
+        self.judge_accept, self.judge_reject = judge_thresholds[0], judge_thresholds[1]
+        self.judge_link_min = judge_thresholds[2] if len(judge_thresholds) > 2 else 0.0
+        self._started_at: datetime | None = None
         self.source = source
         self.detector = detector
         self.repo = repo
@@ -198,6 +206,8 @@ class CameraController:
     def process(self, frame: Frame) -> None:
         t0 = time.monotonic()
         image, ts = frame.image, frame.ts
+        if self._started_at is None:
+            self._started_at = ts
         self._ensure_engine(image)
         assert self.monitor and self.engine
         self.last_frame_at = ts
@@ -269,9 +279,30 @@ class CameraController:
         author = author_for(self.tracker, cand.bbox, cand.first_seen, self.rules.link_window_s)
         vehicle_verdict = self._identify_vehicle(author)
         status = decide_status(
-            label, self.verification.unrecognized, judge_p, self.judge_accept, self.judge_reject, author is not None
+            label,
+            self.verification.unrecognized,
+            judge_p,
+            self.judge_accept,
+            self.judge_reject,
+            author is not None,
+            self.judge_link_min,
         )
+        appeared = visit.end if visit and visit.end <= cand.first_seen else cand.first_seen
+        befores, notes = self._befores(appeared)
+        masked = self._masked_by_vehicle(cand, image)
+        if masked == "déjà là":
+            self.rejections["masked"] += 1
+            self.monitor.absorb(gray, cand.bbox)
+            log.info("caméra %s : candidat écarté (déjà là avant le véhicule qui le cachait)", self.cfg.id)
+            return
+        if masked == "inconnu" and status == DepositStatus.CONFIRMED:
+            status = DepositStatus.TO_REVIEW  # apparition non prouvable : un véhicule cachait la zone
         checks = [ev.verification.summary()] if ev.verification else []
+        if masked == "inconnu":
+            checks.append(
+                "objet peut-être masqué par un véhicule avant son apparition (pas d'image d'avant ce véhicule)"
+            )
+        checks += notes
         checks.append(f"auteur probable : {author.summary()}" if author else "aucun passage au contact de l'objet")
         if vehicle_verdict is not None:
             checks.append(verdict_summary(vehicle_verdict))  # jamais la plaque elle-même
@@ -288,8 +319,8 @@ class CameraController:
             self.monitor.absorb(gray, cand.bbox)
             log.info("caméra %s : candidat ignoré (objet non reconnu) : %s", self.cfg.id, summary)
             return
-        appeared = visit.end if visit and visit.end <= cand.first_seen else cand.first_seen
         folder = self.store.folder_for(self.cfg.id, appeared)
+        main = befores.get(180.0) or next((befores[k] for k in sorted(befores) if befores[k]), None) or before
 
         clip_start = (visit.start if visit else cand.first_seen) - timedelta(seconds=20)
         clip = self.buffer.range(clip_start, cand.first_seen + timedelta(seconds=20))
@@ -309,7 +340,8 @@ class CameraController:
             visit_end=visit.end if visit else None,
             label=label,
             label_confidence=round(conf, 3) if conf is not None else None,
-            before_path=self.store.save_jpeg_bytes(folder, "avant.jpg", before[1]) if before else None,
+            before_path=self.store.save_jpeg_bytes(folder, "avant.jpg", main[1]) if main else None,
+            timeline_path=self._save_timeline(folder, befores, image, box_f, appeared),
             after_path=self.store.save_jpeg(folder, "apres.jpg", image),
             annotated_path=self.store.save_jpeg(
                 folder, "annotee.jpg", render_deposit(image, self.cfg.zones, box_f, caption)
@@ -344,6 +376,77 @@ class CameraController:
         )
         if self.notifier and status == DepositStatus.CONFIRMED:
             self.notifier.notify_async(dep, self.cfg.name)
+
+    def _befores(self, appeared: datetime) -> tuple[dict[float, tuple], list[str]]:
+        """Images du tampon aux échéances d'avant (s avant l'apparition) et mentions des indisponibles."""
+        out, missing = {}, []
+        for off in self.rules.before_offsets_s:
+            t = appeared - timedelta(seconds=off)
+            shot = self.buffer.at_or_before(t)
+            if shot is not None and (t - shot[0]).total_seconds() <= max(5.0, 2.0 / self.rules.buffer_fps):
+                out[float(off)] = shot
+            else:
+                missing.append(_offset_label(off))
+        notes = []
+        if missing:
+            since = f" (analyse démarrée à {self._started_at:%H:%M})" if self._started_at else ""
+            notes.append(f"avant : {', '.join(m + ' indisponible' for m in missing)}{since}")
+        return out, notes
+
+    def _masked_by_vehicle(self, cand, image: np.ndarray) -> str | None:
+        """Un véhicule a-t-il couvert la zone avant l'apparition ? « déjà là » (objet visible avant ce véhicule),
+        « inconnu » (aucune image d'avant ce véhicule) ou None (pas de masquage, ou objet absent avant)."""
+        assert self.monitor is not None
+        region = cand.bbox.expand(4, *self.monitor.size)
+        vehicles = [
+            t
+            for t in self.tracker.all_tracks()
+            if t.kind == DetectionKind.VEHICLE
+            and t.first <= cand.first_seen
+            and any(b.intersection(region) > 0 for ts, b in t.points if ts <= cand.first_seen)
+        ]
+        if not vehicles:
+            return None
+        arrival = min(t.first for t in vehicles)
+        shot = self.buffer.at_or_before(arrival - timedelta(seconds=5))
+        if shot is None:
+            return "inconnu"
+        prior = cv2.imdecode(np.frombuffer(shot[1], np.uint8), cv2.IMREAD_COLOR)
+        if prior is None:
+            return "inconnu"
+        now = cv2.resize(image, (prior.shape[1], prior.shape[0]), interpolation=cv2.INTER_AREA)
+        box = box_in_image(self.monitor.to_frame(cand.bbox), self.monitor.frame_size, prior)
+        sim = similarity(
+            cv2.cvtColor(now, cv2.COLOR_BGR2GRAY).astype(np.float32),
+            cv2.cvtColor(prior, cv2.COLOR_BGR2GRAY).astype(np.float32),
+            box,
+        )
+        return "déjà là" if sim >= self.verification.match_similarity else None
+
+    def _save_timeline(self, folder, befores: dict, image: np.ndarray, box_f: BBox, appeared: datetime) -> str | None:
+        """Frise de gros plans de la zone : −10 min, −3 min, −30 s… puis après, légendés."""
+        tiles = []
+        for off in sorted(befores, reverse=True):
+            ts, data = befores[off]
+            img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+            if img is not None:
+                tiles.append((img, f"{_offset_label(off)}  {ts:%H:%M:%S}"))
+        tiles.append((image, f"après  {appeared:%H:%M:%S}"))
+        if len(tiles) < 2:
+            return None
+        out = []
+        for img, caption in tiles:
+            b = box_in_image(box_f, self.monitor.frame_size, img) if self.monitor else box_f
+            h, w = img.shape[:2]
+            m = max(40, int(max(b.width, b.height) * 1.5))
+            crop = img[max(0, b.y1 - m) : min(h, b.y2 + m), max(0, b.x1 - m) : min(w, b.x2 + m)]
+            if crop.size == 0:
+                continue
+            tile = cv2.resize(crop, (320, 240))
+            cv2.rectangle(tile, (0, 0), (319, 22), (0, 0, 0), -1)
+            cv2.putText(tile, caption, (6, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+            out.append(tile)
+        return self.store.save_jpeg(folder, "frise.jpg", np.hstack(out)) if len(out) >= 2 else None
 
     def _save_clip_async(self, deposit_id: int, folder, clip) -> None:
         """L'encodage MP4 (des dizaines d'images) ne doit pas bloquer l'analyse vidéo."""
