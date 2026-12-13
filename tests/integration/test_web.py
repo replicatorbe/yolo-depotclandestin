@@ -184,3 +184,30 @@ def test_sort_by_confidence(tmp_path):
     )
     text = TestClient(create_app(cfg, repo, {})).get("/?status=to_review&sort=confiance").text
     assert text.index(f"#{high.id}") < text.index(f"#{low.id}")
+
+
+def test_vehicle_section_shows_plate_and_logs_access(tmp_path):
+    from depotwatch.services.plates import PlateRead
+
+    cfg = make_cfg(tmp_path)
+    repo = DepositRepository(cfg.db_path)
+    dep = repo.add(
+        Deposit(
+            "cam1",
+            DepositStatus.CONFIRMED,
+            NOW,
+            NOW,
+            [0.1, 0.1, 0.2, 0.2],
+            0.01,
+            NOW,
+            verification="véhicule probable : 1 candidat — voir la fiche",
+        )
+    )
+    pid = repo.add_plate(PlateRead("anpr", "77", NOW, "1TST001", "BEL", 2, 0.8, None, None))
+    repo.link_plates(dep.id, [(pid, 1, 0.7, 13.0, "départ")])
+    client = TestClient(create_app(cfg, repo, {}))
+    page = client.get(f"/deposits/{dep.id}").text
+    assert "Véhicule probable" in page and "1TST001" in page and "13 s" in page
+    assert len(repo.plate_accesses(dep.id)) == 1
+    assert "1TST001" not in client.get("/").text  # jamais dans la liste
+    assert "1TST001" not in str(client.get(f"/api/deposits/{dep.id}").json())  # ni dans l'API générale

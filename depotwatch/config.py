@@ -155,6 +155,21 @@ class VerificationConfig(BaseModel):
     )
 
 
+class PlatesConfig(BaseModel):
+    """Caméra de lecture de plaques (CAMMRA LPR sur Axis). DÉSACTIVÉ par défaut : à n'activer qu'après
+    validation du délégué à la protection des données (base légale, analyse d'impact)."""
+
+    enabled: bool = False
+    url: str | None = None  # ex. http://${ANPR_USER}:${ANPR_PASSWORD}@192.0.2.20
+    poll_interval_s: float = Field(60, ge=10)
+    retention_hours: float = Field(72, gt=0, description="lectures non liées à un dépôt : effacées après")
+    offset_s: float = Field(13, description="délai entre le départ du véhicule et la lecture de sa plaque")
+    tolerance_s: float = Field(20, gt=0)
+    direction: int | None = Field(None, description="sens de circulation attendu au départ (calibrate-plates)")
+    arrival_offset_s: float | None = Field(None, description="délai lecture → arrivée (négatif), si connu")
+    timeout_s: float = Field(10, gt=0)
+
+
 class AppConfig(BaseModel):
     data_dir: Path = Path("./data")
     timezone: str = "Europe/Brussels"
@@ -163,6 +178,7 @@ class AppConfig(BaseModel):
     web: WebConfig = WebConfig()
     notifications: NotificationsConfig = NotificationsConfig()
     verification: VerificationConfig = VerificationConfig()
+    plates: PlatesConfig = PlatesConfig()
     cameras: list[CameraConfig] = Field(min_length=1)
 
     @model_validator(mode="after")

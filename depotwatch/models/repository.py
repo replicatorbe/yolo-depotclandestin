@@ -36,6 +36,41 @@ CREATE TABLE IF NOT EXISTS deposits (
     author_path TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_deposits_camera ON deposits(camera_id, confirmed_at);
+CREATE TABLE IF NOT EXISTS plates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL,
+    car_id TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    text TEXT NOT NULL,
+    country TEXT,
+    direction INTEGER,
+    confidence REAL,
+    plate_path TEXT,
+    vehicle_path TEXT,
+    UNIQUE (source, car_id)
+);
+CREATE INDEX IF NOT EXISTS idx_plates_ts ON plates(ts);
+CREATE TABLE IF NOT EXISTS deposit_plates (
+    deposit_id INTEGER NOT NULL,
+    plate_id INTEGER NOT NULL,
+    rank INTEGER NOT NULL,
+    score REAL NOT NULL,
+    delta_s REAL NOT NULL,
+    window TEXT NOT NULL,
+    PRIMARY KEY (deposit_id, plate_id)
+);
+CREATE TABLE IF NOT EXISTS vehicle_departures (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    camera_id TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    side TEXT
+);
+CREATE TABLE IF NOT EXISTS plate_access (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    deposit_id INTEGER NOT NULL,
+    user TEXT NOT NULL,
+    ts TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS notifications (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     deposit_id INTEGER NOT NULL REFERENCES deposits(id) ON DELETE CASCADE,
@@ -242,3 +277,121 @@ class DepositRepository:
                 (deposit_id,),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    # -- plaques (spec 010) ---------------------------------------------------------------
+
+    def add_plate(self, r) -> int | None:
+        """Enregistre une lecture ; None si elle existe déjà (même source et même passage)."""
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "INSERT OR IGNORE INTO plates (source, car_id, ts, text, country, direction, confidence, plate_path,"
+                " vehicle_path) VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    r.source,
+                    r.car_id,
+                    _iso(r.ts),
+                    r.text,
+                    r.country,
+                    r.direction,
+                    r.confidence,
+                    r.plate_path,
+                    r.vehicle_path,
+                ),
+            )
+        return cur.lastrowid if cur.rowcount else None
+
+    def last_plate_ts(self, source: str):
+        with self._lock:
+            row = self._conn.execute("SELECT MAX(ts) FROM plates WHERE source=?", (source,)).fetchone()
+        return _dt(row[0]) if row and row[0] else None
+
+    def plates_between(self, t1, t2):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM plates WHERE ts >= ? AND ts <= ? ORDER BY ts", (_iso(t1), _iso(t2))
+            ).fetchall()
+        return [_plate_from_row(r) for r in rows]
+
+    def purge_plates(self, cutoff):
+        """Lectures non liées plus vieilles que `cutoff` : renvoie leurs chemins d'images puis les efface."""
+        with self._lock, self._conn:
+            rows = self._conn.execute(
+                "SELECT * FROM plates WHERE ts < ? AND id NOT IN (SELECT plate_id FROM deposit_plates)", (_iso(cutoff),)
+            ).fetchall()
+            self._conn.execute(
+                "DELETE FROM plates WHERE ts < ? AND id NOT IN (SELECT plate_id FROM deposit_plates)", (_iso(cutoff),)
+            )
+        return [_plate_from_row(r) for r in rows]
+
+    def link_plates(self, deposit_id: int, links) -> None:
+        with self._lock, self._conn:
+            self._conn.executemany(
+                "INSERT OR REPLACE INTO deposit_plates (deposit_id, plate_id, rank, score, delta_s, window)"
+                " VALUES (?,?,?,?,?,?)",
+                [(deposit_id, pid, rank, score, delta, window) for pid, rank, score, delta, window in links],
+            )
+
+    def deposit_plates(self, deposit_id: int) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT p.*, d.rank, d.score, d.delta_s, d.window FROM deposit_plates d"
+                " JOIN plates p ON p.id = d.plate_id WHERE d.deposit_id=? ORDER BY d.rank",
+                (deposit_id,),
+            ).fetchall()
+        return [
+            {
+                "read": _plate_from_row(r),
+                "rank": r["rank"],
+                "score": r["score"],
+                "delta_s": r["delta_s"],
+                "window": r["window"],
+            }
+            for r in rows
+        ]
+
+    def add_departure(self, camera_id: str, ts, side: str | None) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO vehicle_departures (camera_id, ts, side) VALUES (?,?,?)", (camera_id, _iso(ts), side)
+            )
+
+    def departures_between(self, t1, t2) -> list:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT ts FROM vehicle_departures WHERE ts >= ? AND ts <= ? ORDER BY ts", (_iso(t1), _iso(t2))
+            ).fetchall()
+        return [_dt(r[0]) for r in rows]
+
+    def purge_departures(self, cutoff) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM vehicle_departures WHERE ts < ?", (_iso(cutoff),))
+
+    def log_plate_access(self, deposit_id: int, user: str, at) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO plate_access (deposit_id, user, ts) VALUES (?,?,?)", (deposit_id, user, _iso(at))
+            )
+
+    def plate_accesses(self, deposit_id: int) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT user, ts FROM plate_access WHERE deposit_id=? ORDER BY ts", (deposit_id,)
+            ).fetchall()
+        return [{"user": r[0], "ts": r[1]} for r in rows]
+
+
+def _plate_from_row(row):
+    from depotwatch.services.plates import PlateRead
+
+    return PlateRead(
+        row["source"],
+        row["car_id"],
+        _dt(row["ts"]),
+        row["text"],
+        row["country"],
+        row["direction"],
+        row["confidence"],
+        row["plate_path"],
+        row["vehicle_path"],
+        id=row["id"],
+    )

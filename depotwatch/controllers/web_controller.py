@@ -92,10 +92,22 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict) -> FastAP
         )
 
     @app.get("/deposits/{deposit_id}", dependencies=[Depends(auth)])
-    def deposit_page(request: Request, deposit_id: int):
+    def deposit_page(request: Request, deposit_id: int, credentials: HTTPBasicCredentials | None = Depends(security)):
         dep = get_deposit(deposit_id)
+        plates = repo.deposit_plates(deposit_id)
+        if plates:  # consultation d'une donnée de plaque : toujours tracée (qui, quand, quel dépôt)
+            user = credentials.username if credentials and credentials.username else "local"
+            repo.log_plate_access(deposit_id, user, datetime.now().astimezone())
         return templates.TemplateResponse(
-            request, "deposit.html", ctx(request, d=dep, notifications=repo.notifications(deposit_id))
+            request,
+            "deposit.html",
+            ctx(
+                request,
+                d=dep,
+                notifications=repo.notifications(deposit_id),
+                plates=plates,
+                plate_accesses=repo.plate_accesses(deposit_id) if plates else [],
+            ),
         )
 
     @app.post("/deposits/{deposit_id}/status", dependencies=[Depends(auth)])

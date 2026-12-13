@@ -131,6 +131,23 @@ Ces clips courts (≈ 15 s) sont prolongés en figeant la dernière image ; ceux
 personne ou un véhicule visible (« fin=acteur ») ne peuvent pas être jugés, le chiffre utile est
 celui des « fin=libre ». Les vidéos de son propre site restent la mesure de référence.
 
+## Véhicule probable et plaque (optionnel, désactivé par défaut)
+
+Si une caméra de lecture de plaques (application CAMMRA LPR sur Axis) filme l'accès au site,
+DepotWatch peut proposer, dans la fiche d'un dépôt confirmé, la ou les plaques lues juste après le
+départ du véhicule relié au dépôt (suivi des acteurs).
+
+- **Cadre légal** : associer une plaque à un dépôt est un traitement de données personnelles. N'activer
+  `plates.enabled` qu'après validation du délégué à la protection des données (base légale, analyse
+  d'impact, personnes autorisées). DepotWatch ne consulte aucun registre d'immatriculation.
+- **Collecte** : lecture seule de l'historique de la caméra toutes les minutes. Les lectures non liées à un
+  dépôt sont effacées après `retention_hours` (72 h).
+- **Appariement** : fenêtre autour de « départ + `offset_s` » ; score selon l'écart, le sens et la confiance.
+  `depotwatch calibrate-plates` déduit le délai et le sens habituels des départs observés.
+- **Discrétion** : la plaque n'apparaît que dans la fiche du dépôt (jamais dans la liste, l'API générale,
+  les notifications ni les journaux) ; chaque consultation est enregistrée.
+- `depotwatch check-plates --url …` teste l'accès à la caméra sans afficher de plaque.
+
 ## Interface web
 
 - **Alertes** : liste des dépôts (miniature, caméra, heure, statut), filtres.

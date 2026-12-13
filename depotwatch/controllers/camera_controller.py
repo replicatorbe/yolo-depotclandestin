@@ -21,6 +21,7 @@ from depotwatch.services.detector import Detector, classify_label, label_fr
 from depotwatch.services.evidence import EvidenceStore
 from depotwatch.services.frame_buffer import FrameBuffer
 from depotwatch.services.notifier import Notifier
+from depotwatch.services.plates import candidates, copy_to_deposit, plates_summary
 from depotwatch.services.scene_monitor import SceneMonitor
 from depotwatch.services.snapshot import fetch_snapshot
 from depotwatch.services.tracker import Tracker, author_for
@@ -89,11 +90,14 @@ class CameraController:
         verification: VerificationConfig | None = None,
         judge=None,
         judge_thresholds: tuple[float, float] = (0.7, 0.15),
+        plates=None,
     ):
         self.cfg = cfg
         self.verification = verification or VerificationConfig()
         self.judge = judge
         self.tracker = Tracker(max_missing_s=cfg.rules.track_max_missing_s)
+        self.plates_cfg = plates  # None : lecture de plaques désactivée
+        self._departed: set[int] = set()
         self.judge_accept, self.judge_reject = judge_thresholds
         self.source = source
         self.detector = detector
@@ -189,6 +193,8 @@ class CameraController:
         detections = self.detector.detect(image)
         scaled = [Detection(d.label, d.confidence, self.monitor.to_analysis(d.bbox), d.kind) for d in detections]
         self.tracker.update(scaled, ts)
+        if self.plates_cfg is not None:
+            self._record_departures()
         gray = self.monitor.preprocess(image)
         self._last_gray = gray
         result = self.engine.step(gray, ts, scaled)
@@ -245,11 +251,14 @@ class CameraController:
             elif getattr(self.judge, "mode", "single") != "pair":
                 judge_p = self.judge.prob(image, box_f)
         author = author_for(self.tracker, cand.bbox, cand.first_seen, self.rules.link_window_s)
+        plate_cands = self._plate_candidates(author)
         status = decide_status(
             label, self.verification.unrecognized, judge_p, self.judge_accept, self.judge_reject, author is not None
         )
         checks = [ev.verification.summary()] if ev.verification else []
         checks.append(f"auteur probable : {author.summary()}" if author else "aucun passage au contact de l'objet")
+        if plate_cands is not None:
+            checks.append(plates_summary(plate_cands))  # jamais la plaque elle-même
         checks.append(f"modèle : {label_fr(label)} {conf:.2f}" if label else "modèle : objet non reconnu")
         if hd is not None:
             checks.append("photo HD")
@@ -297,6 +306,11 @@ class CameraController:
         )
         self.repo.add(dep)
         assert dep.id is not None
+        if plate_cands:
+            self.repo.link_plates(
+                dep.id, [(c.read.id, i + 1, c.score, c.delta_s, c.window) for i, c in enumerate(plate_cands)]
+            )
+            copy_to_deposit(self.store, folder, plate_cands)
         self.engine.add_active(dep.id, cand.bbox, gray)
         self.events.append(("confirmed", dep.id))
         log.warning(
@@ -310,6 +324,33 @@ class CameraController:
         )
         if self.notifier and status == DepositStatus.CONFIRMED:
             self.notifier.notify_async(dep, self.cfg.name)
+
+    def _record_departures(self) -> None:
+        """Heure et côté de sortie des véhicules (sans image) : calage avec la caméra de plaques."""
+        for t in self.tracker.finished:
+            if t.id in self._departed or t.kind != DetectionKind.VEHICLE or len(t.points) < 3:
+                continue
+            self._departed.add(t.id)
+            w = self.monitor.size[0] if self.monitor else 1
+            cx = (t.box.x1 + t.box.x2) / 2
+            side = "gauche" if cx < w * 0.2 else ("droite" if cx > w * 0.8 else "bas")
+            self.repo.add_departure(self.cfg.id, t.last, side)
+        if len(self._departed) > 10000:
+            self._departed = {t.id for t in self.tracker.all_tracks()}
+
+    def _plate_candidates(self, author):
+        """Plaques compatibles avec le véhicule lié au dépôt ; None si la fonction est désactivée."""
+        if self.plates_cfg is None:
+            return None
+        vehicle = None
+        if author is not None:
+            vehicle = author.track if author.track.kind == DetectionKind.VEHICLE else author.vehicle
+        if vehicle is None:
+            return []
+        c = self.plates_cfg
+        lo = vehicle.first + timedelta(seconds=min(0.0, c.arrival_offset_s or 0.0) - c.tolerance_s)
+        hi = vehicle.last + timedelta(seconds=c.offset_s + c.tolerance_s)
+        return candidates(self.repo.plates_between(lo, hi), vehicle.last, vehicle.first, c)
 
     def _save_author(self, folder, author) -> str | None:
         """Meilleure image de l'auteur probable (preuve du dépôt, même conservation que les autres)."""

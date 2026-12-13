@@ -53,6 +53,15 @@ verification:                 # contrôles avant de confirmer un dépôt
   stability_similarity: 0.7   # contenu qui change souvent (feuillage, reflet, flaque) : écarté
   unrecognized: review        # objet non reconnu par le modèle : review (à vérifier) | alert | ignore
 
+plates:                       # caméra de lecture de plaques (CAMMRA LPR sur Axis) — DÉSACTIVÉ par défaut
+  enabled: false              # n'activer qu'après validation du délégué à la protection des données
+  url: "http://${ANPR_USER}:${ANPR_PASSWORD}@192.0.2.20"
+  poll_interval_s: 60
+  retention_hours: 72         # lectures non liées à un dépôt : effacées après 72 h
+  offset_s: 13                # délai départ du véhicule → lecture de sa plaque (depotwatch calibrate-plates)
+  tolerance_s: 20
+  direction: null             # sens de circulation attendu au départ (calibrate-plates)
+
 cameras:
   - id: cam1
     name: Bulle à verre

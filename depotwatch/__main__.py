@@ -443,6 +443,53 @@ def cmd_prelabel(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_check_plates(args: argparse.Namespace) -> int:
+    """Teste l'accès à la caméra de plaques (lecture seule) sans afficher aucune plaque."""
+    from datetime import timedelta
+
+    from depotwatch.services.plates import CammraClient
+    from depotwatch.services.snapshot import redact
+
+    cfg = load_config(args.config)
+    url = args.url or cfg.plates.url
+    if not url:
+        print("plates.url non défini (configuration ou --url)")
+        return 2
+    client = CammraClient(url, cfg.plates.timeout_s)
+    now = datetime.now().astimezone()
+    reads = client.fetch(now - timedelta(hours=args.hours), now)
+    with_img = sum(1 for r in reads if client.image(r.plate_image)) if reads[:1] else 0
+    print(
+        f"{redact(url)} : {len(reads)} lecture(s) sur {args.hours} h ; image de plaque lisible : "
+        f"{'oui' if with_img else 'non'} ; collecte {'ACTIVÉE' if cfg.plates.enabled else 'désactivée'}"
+    )
+    return 0
+
+
+def cmd_calibrate_plates(args: argparse.Namespace) -> int:
+    from datetime import timedelta
+
+    from depotwatch.models.repository import DepositRepository
+    from depotwatch.services.plates import calibrate_offset
+
+    cfg = load_config(args.config)
+    repo = DepositRepository(cfg.db_path)
+    now = datetime.now().astimezone()
+    deps = repo.departures_between(now - timedelta(days=args.days), now)
+    reads = repo.plates_between(now - timedelta(days=args.days), now)
+    repo.close()
+    cal = calibrate_offset(deps, reads)
+    print(f"{len(deps)} départ(s) de véhicules, {len(reads)} lecture(s) de plaques, {cal['matches']} correspondance(s)")
+    if cal["offset_s"] is None:
+        print(f"pas assez de données : garder offset_s = {cfg.plates.offset_s}")
+        return 0
+    print(
+        f"plates:\n  offset_s: {cal['offset_s']:.1f}\n  tolerance_s: {cal['tolerance_s']:.1f}"
+        f"\n  direction: {cal['direction']}"
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="depotwatch", description="Détection de dépôts clandestins")
     p.add_argument("-c", "--config", help="fichier YAML (défaut : config/config.yaml ou $DEPOTWATCH_CONFIG)")
@@ -545,6 +592,15 @@ def main(argv: list[str] | None = None) -> int:
     pl.add_argument("--data-dir", default="data-review")
     pl.add_argument("--model", default="yoloe-26s-seg.pt", help="YOLOE ou YOLO-World")
     pl.set_defaults(func=cmd_prelabel)
+
+    cp = sub.add_parser("check-plates", help="tester l'accès à la caméra de plaques (aucune plaque affichée)")
+    cp.add_argument("--url", help="URL de la caméra (défaut : plates.url)")
+    cp.add_argument("--hours", type=float, default=1)
+    cp.set_defaults(func=cmd_check_plates)
+
+    cl = sub.add_parser("calibrate-plates", help="délai et sens entre départ des véhicules et lecture de plaque")
+    cl.add_argument("--days", type=float, default=7)
+    cl.set_defaults(func=cmd_calibrate_plates)
 
     ca = sub.add_parser("calibrate", help="seuils du juge pour une précision cible")
     ca.add_argument("--judge", required=True)

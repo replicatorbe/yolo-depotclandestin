@@ -59,6 +59,7 @@ class Application:
                 cfg.verification,
                 self.judge,
                 (cfg.detector.judge_accept, cfg.detector.judge_reject),
+                cfg.plates if cfg.plates.enabled else None,
             )
             for cam in cfg.cameras
         }
@@ -69,9 +70,16 @@ class Application:
         for cam in self.cameras.values():
             cam.start()
         threading.Thread(target=self._retention_loop, name="retention", daemon=True).start()
+        from depotwatch.services.plates import build_collector
+
+        self.plates = build_collector(self.cfg.plates, self.repo, self.store)
+        if self.plates is not None:  # désactivé par défaut (cadre légal : voir README)
+            threading.Thread(target=self.plates.run_forever, name="plates", daemon=True).start()
 
     def stop(self) -> None:
         self._stop.set()
+        if getattr(self, "plates", None) is not None:
+            self.plates.stop()
         for cam in self.cameras.values():
             cam.stop()
         self.repo.close()

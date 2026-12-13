@@ -37,6 +37,23 @@
       <dt>Surface</dt><dd>{{ (d.area_ratio * 100) | round(2) }} % de la zone</dd>
       {% if d.verification %}<dt>Vérification</dt><dd>{{ d.verification }}</dd>{% endif %}
     </dl>
+    {% if plates %}
+    <h3>Véhicule probable (caméra de plaques)</h3>
+    <p class="muted">Piste à confirmer par un agent autorisé, à partir de la vidéo du VMS. Consultation enregistrée.</p>
+    <table>
+      <tr><th>#</th><th>Plaque</th><th>Pays</th><th>Lue à</th><th>Écart</th><th>Fenêtre</th><th>Confiance</th><th>Images</th></tr>
+      {% for c in plates %}
+      <tr>
+        <td>{{ c.rank }}</td><td><strong>{{ c.read.text }}</strong></td><td>{{ c.read.country or '' }}</td>
+        <td>{{ c.read.ts | dt }}</td><td>{{ c.delta_s | round | int }} s</td><td>{{ c.window }}</td>
+        <td>{{ '%.2f' % c.read.confidence if c.read.confidence is not none else '—' }}</td>
+        <td>{% if c.read.plate_path %}<a href="/evidence/{{ c.read.plate_path }}">plaque</a>{% endif %}
+            {% if c.read.vehicle_path %}<a href="/evidence/{{ c.read.vehicle_path }}">véhicule</a>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </table>
+    <p class="muted">{{ plate_accesses | length }} consultation(s) enregistrée(s).</p>
+    {% endif %}
     {% if notifications %}
     <h3>Notifications</h3>
     <ul>{% for n in notifications %}<li>{{ n.channel }} — {{ n.sent_at[:19] | replace('T', ' ') }} — {{ 'envoyée' if n.ok else 'échec : ' ~ n.error }}</li>{% endfor %}</ul>
