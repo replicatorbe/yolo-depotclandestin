@@ -22,8 +22,8 @@ import numpy as np
 
 from depotwatch.config import RulesConfig, VerificationConfig
 from depotwatch.models.domain import BBox, Candidate, Detection, DetectionKind, Visit
-from depotwatch.services.scene_monitor import SceneMonitor
 from depotwatch.services.image_quality import QualityMonitor
+from depotwatch.services.scene_monitor import SceneMonitor
 from depotwatch.services.verifier import Probe, SceneHistory, Verification, crop_for, verify_candidate
 
 MATCH_IOU = 0.3
