@@ -24,6 +24,7 @@ log = logging.getLogger(__name__)
 # de date) ; persistance réduite ; la dernière image est prolongée (l'objet reste au sol).
 MIVIA_RULES = {
     "static_seconds": 20,
+    "min_area_ratio": 0.0015,  # zone = image entière : un sac lointain est petit en proportion
     "calm_seconds": 2,
     "warmup_seconds": 1,
     "warmup_ignore_actors": True,
