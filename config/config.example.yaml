@@ -11,6 +11,9 @@ detector:
   confidence: 0.35
   imgsz: 640
   object_model: null          # modèle spécialisé « déchets » (voir scripts/train.py)
+  judge_model: null           # juge « dépôt / pas dépôt » (scripts/experiment.py → models/judge-best.pt)
+  judge_accept: 0.7           # probabilité au-delà : dépôt confirmé
+  judge_reject: 0.15          # en deçà, sans objet reconnu : candidat écarté
 
 web:
   host: 127.0.0.1             # 0.0.0.0 pour ouvrir au réseau (identifiants alors obligatoires)

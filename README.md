@@ -166,6 +166,25 @@ python scripts/train.py --data datasets/depots/data.yaml --epochs 50
 
 Puis `detector.object_model: models/depots.pt` dans la configuration.
 
+### Le juge « dépôt / pas dépôt » et le banc d'essai
+
+Le détecteur d'objets donne une étiquette (« sac », « pneu »…) ; la décision finale peut être confiée
+à un **juge** : un classifieur qui reçoit exactement la région suspecte vue au moment de confirmer et
+qui a appris aussi ce qui n'est **pas** un dépôt (ombre, herbe, gravier, poubelle publique, bulle).
+Les deux modèles ne sont appelés qu'à la confirmation : un modèle plus gros ne coûte presque rien.
+
+```bash
+python scripts/sam_cutouts.py --yolo datasets/depots --out datasets/cutouts-sam      # objets détourés (SAM)
+depotwatch build-regions --backgrounds fonds/ --test-days 2026-11-30,2026-12-01 \
+    --cutouts datasets/cutouts-sam --camera cam1 --openimages datasets/depots --real data   # régions sans fuite
+python scripts/experiment.py --variants judge-n,judge-s,det-s --baseline models/depots.pt  # entraîne, compare, installe
+depotwatch benchmark-model --judge models/judge-best.pt --det models/depots-best.pt       # banc d'essai
+```
+
+Règle du « meilleur » : rappel maximal à précision ≥ 90 % sur les régions de test (fonds et objets
+jamais vus à l'entraînement, cas réels), départage par l'AUC puis le temps ; un modèle qui se trompe
+sur un cas réel est disqualifié. Puis `detector.judge_model: models/judge-best.pt`.
+
 **Boucle d'amélioration avec les cas réels** : qualifier les alertes dans l'interface (*Vrai dépôt*
 / *Fausse alerte*), puis
 
