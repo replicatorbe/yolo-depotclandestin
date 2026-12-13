@@ -116,7 +116,7 @@ Pour choisir les caméras à surveiller sur une mesure plutôt qu'à l'œil :
 - `depotwatch milestone-cameras` liste les caméras du VMS (nom, adresse, modèle) à partir de la copie de
   configuration du serveur d'enregistrement (`crosscheck.milestone.config_path`, lecture seule, en mémoire ;
   aucun mot de passe n'est lu).
-- `depotwatch prospect --days 14 [--match motif]` relit une image toutes les 10 min des N derniers jours de
+- `depotwatch prospect --days 14 [--match motif]` relit une image toutes les 5 min (7 h–19 h par défaut) des N derniers jours de
   chaque caméra (caméras de plaques exclues) et compte les objets abandonnés qui restent. La page
   **Prospection** classe les caméras (objets par jour) avec une vignette avant/après par objet. Les jours déjà
   faits ne sont pas relus ; les vignettes suivent la conservation des preuves.

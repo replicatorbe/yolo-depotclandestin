@@ -590,11 +590,17 @@ def cmd_prospect(args: argparse.Namespace) -> int:
     app = Application(cfg, sources={c.id: object() for c in cfg.cameras})
     judge = app._judge_scorer()
     out_dir = cfg.data_dir / "prospection"
+    h1, h2 = (int(x) for x in args.hours.split("-"))
+    hours = (h1, h2)
     print(f"prospection de {len(cams)} caméra(s) sur {len(days)} jour(s), une image toutes les {args.step:.0f} s")
 
     def run(cam):
-        src = MilestoneFrames(m.root, cam.device_id, None, args.step, fs)  # piste vidéo détectée par tranche
-        r = prospect_camera(cam, days, src, app.detector, judge, app.repo, out_dir, args.step, args.judge_min)
+        src = MilestoneFrames(
+            m.root, cam.device_id, None, args.step, fs, max_width=max(1280, args.width)
+        )  # piste vidéo détectée par tranche
+        r = prospect_camera(
+            cam, days, src, app.detector, judge, app.repo, out_dir, args.step, args.judge_min, hours, args.width
+        )
         print(
             f"  {cam.name} : {r.frames} images, {r.proposals} objet(s)"
             + (f", {r.skipped_days} jour(s) déjà faits" if r.skipped_days else "")
@@ -739,10 +745,12 @@ def main(argv: list[str] | None = None) -> int:
     pr = sub.add_parser("prospect", help="classer les caméras du VMS selon les objets abandonnés enregistrés")
     pr.add_argument("--days", type=int, default=14)
     pr.add_argument("--match", help="motif sur le nom des caméras (expression régulière)")
-    pr.add_argument("--step", type=float, default=600, help="une image toutes les N secondes d'enregistrement")
+    pr.add_argument("--step", type=float, default=300, help="une image toutes les N secondes d'enregistrement")
+    pr.add_argument("--hours", default="7-19", help="plage horaire relue, ex. 7-19 (0-24 : journée entière)")
+    pr.add_argument("--width", type=int, default=1280, help="largeur d'analyse (petits dépôts sur vue large)")
     pr.add_argument("--include-lpr", action="store_true", help="inclure les caméras de lecture de plaques")
     pr.add_argument("--workers", type=int, default=3)
-    pr.add_argument("--judge-min", type=float, default=0.2, help="score minimal du juge (ombres, reflets écartés)")
+    pr.add_argument("--judge-min", type=float, default=0.35, help="score minimal du juge (ombres, reflets écartés)")
     pr.set_defaults(func=cmd_prospect)
 
     cc = sub.add_parser("crosscheck", help="contrôle croisé d'une journée (dépôts manqués en direct)")

@@ -29,9 +29,27 @@ class ProspectResult:
 
 
 def prospect_camera(
-    cam, days: list[date], source, detector, judge, repo, out_dir: Path, step_s: float = 600, judge_min: float = 0.2
+    cam,
+    days: list[date],
+    source,
+    detector,
+    judge,
+    repo,
+    out_dir: Path,
+    step_s: float = 300,
+    judge_min: float = 0.35,
+    hours: tuple[int, int] = (0, 24),
+    analysis_width: int = 1280,
+    min_area_ratio: float = 0.0003,
 ) -> ProspectResult:
-    """Prospecte les jours non encore faits (dans l'ordre ; le détecteur continue d'un jour au suivant)."""
+    """Prospecte les jours non encore faits (dans l'ordre ; le détecteur continue d'un jour au suivant).
+
+    Réglages mesurés sur le time-lapse validé (4 vrais dépôts de 2 % de la largeur) : à 960 px et 0,2 % de
+    surface minimale, aucun n'est retrouvé ; à 1 280 px, 0,03 %, une image toutes les 5 min et juge ≥ 0,35 :
+    3 sur 4 (≈ 1,4 fausse piste par jour et par caméra).
+    Avec `hours`, seule la plage de jour est relue ; la nuit n'efface pas la référence (dépôts nocturnes vus
+    le matin).
+    """
     res = ProspectResult()
     out_dir = Path(out_dir)
     miner, prev = None, None
@@ -42,14 +60,21 @@ def prospect_camera(
             miner = None
             continue
         if miner is None or prev != day - timedelta(days=1):
+            gap = max(900, step_s * 3) + (24 - (hours[1] - hours[0])) * 3600
             miner = TimelapseMiner(
-                FULL_FRAME, detector, judge=judge, judge_min=judge_min, gap_reset_s=max(900, step_s * 3)
+                FULL_FRAME,
+                detector,
+                judge=judge,
+                judge_min=judge_min,
+                gap_reset_s=gap,
+                analysis_width=analysis_width,
+                min_area_ratio=min_area_ratio,
             )
         prev = day
         start = datetime(day.year, day.month, day.day).astimezone()
         frames, proposals, error = 0, [], None
         try:
-            for ts, img in source.frames(start, start + timedelta(days=1)):
+            for ts, img in source.frames(start + timedelta(hours=hours[0]), start + timedelta(hours=hours[1])):
                 frames += 1
                 proposals += miner.feed(ts, img)
         except Exception as exc:  # noqa: BLE001 — consigné, le jour sera repris
