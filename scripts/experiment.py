@@ -35,7 +35,7 @@ def train(variant: str, args) -> Path:
     kind, size = variant.split("-")
     project = Path(args.runs).resolve()
     if kind == "judge":
-        model = YOLO(f"yolo26{size}-cls.pt")
+        model = YOLO(args.init or f"yolo26{size}-cls.pt")
         extra = {}
         if args.pair:  # couches [avant, après, différence] : pas de retouche de couleur qui les mélangerait
             extra = {"hsv_h": 0.0, "hsv_s": 0.0, "hsv_v": 0.0, "auto_augment": None}
@@ -86,6 +86,7 @@ def main() -> int:
     p.add_argument("--device", default="mps")
     p.add_argument("--runs", default="runs/experiment")
     p.add_argument("--skip-train", action="store_true", help="réutiliser les poids déjà entraînés")
+    p.add_argument("--init", help="poids de départ du juge (affiner un juge existant)")
     p.add_argument("--pair", action="store_true", help="jeu de paires avant / après (juge « paire »)")
     p.add_argument("--best-name", default="judge-best.pt", help="nom du meilleur juge copié dans models/")
     args = p.parse_args()
