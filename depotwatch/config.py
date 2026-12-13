@@ -94,6 +94,13 @@ class WebConfig(BaseModel):
     username: str | None = None
     password: str | None = None
     public_url: str | None = None
+    allowed_hosts: list[str] | None = None  # en-tête Host accepté (défaut : local → localhost ; sinon tout)
+
+    @property
+    def effective_hosts(self) -> list[str]:
+        if self.allowed_hosts:
+            return self.allowed_hosts
+        return ["127.0.0.1", "localhost", "::1", "[::1]"] if self.is_local else ["*"]
 
     @property
     def is_local(self) -> bool:

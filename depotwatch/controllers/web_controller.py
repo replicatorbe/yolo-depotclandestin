@@ -5,13 +5,15 @@ from __future__ import annotations
 import secrets
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
-from fastapi.responses import FileResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from depotwatch.config import AppConfig
 from depotwatch.models.domain import STATUS_LABELS, Deposit, DepositStatus
@@ -30,6 +32,29 @@ class StatusUpdate(BaseModel):
 def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict) -> FastAPI:
     """`cameras` : identifiant → CameraController (ou objet compatible)."""
     app = FastAPI(title="DepotWatch", docs_url=None, redoc_url=None)
+    hosts = cfg.web.effective_hosts
+    if hosts != ["*"]:  # protège le mode local sans mot de passe contre le « DNS rebinding »
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
+
+    @app.middleware("http")
+    async def csrf_and_headers(request: Request, call_next):
+        # CSRF : un formulaire d'un autre site ne doit pas pouvoir qualifier un dépôt (identifiants Basic
+        # renvoyés automatiquement par le navigateur). Les navigateurs envoient Origin sur les POST.
+        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+            origin = request.headers.get("origin") or request.headers.get("referer")
+            if origin and urlsplit(origin).netloc != request.headers.get("host", ""):
+                return PlainTextResponse("origine refusée", status_code=403)
+        response = await call_next(request)
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+            "script-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+        )
+        return response
+
     templates = Jinja2Templates(directory=str(VIEWS / "templates"))
     templates.env.filters["label_fr"] = label_fr
     templates.env.filters["dt"] = lambda d, fmt="%d/%m/%Y %H:%M:%S": d.strftime(fmt) if d else "—"
@@ -122,18 +147,30 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict) -> FastAP
         apply_status(get_deposit(deposit_id), status, note)
         return RedirectResponse(f"/deposits/{deposit_id}", status_code=303)
 
+    last_view: dict[tuple[str, int], datetime] = {}
+
+    def log_plate_view(credentials, deposit_id: int) -> None:
+        """Trace une consultation de plaque ; au plus une ligne par minute et par utilisateur (rafraîchissement)."""
+        user = credentials.username if credentials and credentials.username else "local"
+        now = datetime.now().astimezone()
+        key = (user, deposit_id)
+        if key in last_view and (now - last_view[key]).total_seconds() < 60:
+            return
+        last_view[key] = now
+        repo.log_plate_access(deposit_id, user, now)
+
     def live_plates_enabled() -> None:
         if not (cfg.plates.enabled and cfg.plates.live_view):
             raise HTTPException(404, "vue des plaques désactivée")
 
     @app.get("/plates", dependencies=[Depends(auth), Depends(live_plates_enabled)])
     def plates_page(request: Request, credentials: HTTPBasicCredentials | None = Depends(security)):
-        user = credentials.username if credentials and credentials.username else "local"
-        repo.log_plate_access(0, user, datetime.now().astimezone())  # 0 : vue temps réel
+        log_plate_view(credentials, 0)  # 0 : vue temps réel
         return templates.TemplateResponse(request, "plates.html", ctx(request, interval=cfg.plates.poll_interval_s))
 
     @app.get("/api/plates/latest", dependencies=[Depends(auth), Depends(live_plates_enabled)])
-    def api_plates_latest(limit: int = 30):
+    def api_plates_latest(limit: int = 30, credentials: HTTPBasicCredentials | None = Depends(security)):
+        log_plate_view(credentials, 0)
         out = []
         for r in repo.latest_plates(min(max(1, limit), 200)):
             out.append(
@@ -166,10 +203,12 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict) -> FastAP
         return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     @app.get("/evidence/{path:path}", dependencies=[Depends(auth)])
-    def evidence(path: str):
+    def evidence(path: str, credentials: HTTPBasicCredentials | None = Depends(security)):
         target = (evidence_root / path).resolve()
         if evidence_root not in target.parents or not target.is_file():
             raise HTTPException(404, "fichier introuvable")
+        if path.startswith("plates/") or target.name.endswith(("_lp.jpg", "_veh.jpg")):
+            log_plate_view(credentials, -1)  # image de plaque ou de véhicule : consultation tracée
         return FileResponse(target)
 
     # -- JSON -----------------------------------------------------------------

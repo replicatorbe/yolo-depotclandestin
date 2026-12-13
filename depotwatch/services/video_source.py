@@ -27,10 +27,9 @@ class Frame:
 
 def redact_url(url: str) -> str:
     """Masque les identifiants d'une URL pour les journaux."""
-    if "@" in url and "://" in url:
-        scheme, rest = url.split("://", 1)
-        return f"{scheme}://***@{rest.split('@', 1)[1]}"
-    return url
+    from depotwatch.services.snapshot import redact
+
+    return redact(url)
 
 
 class LiveSource:

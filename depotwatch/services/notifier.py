@@ -22,6 +22,12 @@ log = logging.getLogger(__name__)
 ResultCallback = Callable[[int, str, bool, str | None], None]
 
 
+def safe_error(exc: Exception) -> str:
+    """Erreur sans URL ni jeton (les messages httpx contiennent l'URL complète du webhook)."""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return f"{type(exc).__name__}" + (f" (HTTP {status})" if status else "")
+
+
 def build_payload(dep: Deposit, camera_name: str, public_url: str | None) -> dict:
     url = f"{public_url.rstrip('/')}/deposits/{dep.id}" if public_url else None
     text = f"Dépôt suspect détecté — {camera_name} — {dep.appeared_at:%d/%m %H:%M} ({label_fr(dep.label)})"
@@ -76,7 +82,7 @@ class Notifier:
             try:
                 send()
             except Exception as exc:  # noqa: BLE001 — on journalise et on continue les autres canaux
-                error = f"{type(exc).__name__}: {exc}"
+                error = safe_error(exc)
                 log.warning("notification %s échouée : %s", name, error)
             results[name] = error is None
             if self.on_result and dep.id is not None:
@@ -109,7 +115,7 @@ class Notifier:
                 send()
                 results[name] = True
             except Exception as exc:  # noqa: BLE001
-                log.warning("notification %s échouée : %s", name, exc)
+                log.warning("notification %s échouée : %s", name, safe_error(exc))
                 results[name] = False
         return results
 

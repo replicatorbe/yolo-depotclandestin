@@ -29,7 +29,7 @@ class FakeCamera:
 def make_cfg(tmp_path, **web) -> AppConfig:
     return AppConfig(
         data_dir=tmp_path,
-        web=WebConfig(**web),
+        web=WebConfig(**({"allowed_hosts": ["testserver"]} | web)),
         cameras=[
             CameraConfig(
                 id="cam1",

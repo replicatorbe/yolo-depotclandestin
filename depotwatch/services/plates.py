@@ -32,6 +32,9 @@ from depotwatch.services.snapshot import redact
 log = logging.getLogger(__name__)
 APP = "/local/fflprapp/"
 EVENT = re.compile(r"<event>(.*?)</event>", re.S)
+SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")  # identifiant de passage utilisé dans des noms de fichiers
+MAX_PAGES = 500
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 
 @dataclass(slots=True)
@@ -76,29 +79,47 @@ def _to_float(v: str | None) -> float | None:
 
 
 class CammraClient:
-    def __init__(self, url: str, timeout: float = 10.0, page: int = 100, source: str = "anpr"):
+    def __init__(
+        self, url: str, timeout: float = 10.0, page: int = 100, source: str = "anpr", max_bytes: int = MAX_IMAGE_BYTES
+    ):
         parts = urlsplit(url)
-        self._auth = (parts.username, parts.password or "") if parts.username else None
+        auth = (parts.username, parts.password or "") if parts.username else None
         netloc = parts.hostname + (f":{parts.port}" if parts.port else "")
         self.base = urlunsplit((parts.scheme or "http", netloc, "", "", "")) + APP
-        self.timeout, self.page, self.source = timeout, page, source
+        self.timeout, self.page, self.source, self.max_bytes = timeout, page, source, max_bytes
         self._url = url
+        # une seule connexion et un seul DigestAuth : le défi d'authentification est réutilisé
+        self._digest = httpx.DigestAuth(*auth) if auth else None
+        self._basic = httpx.BasicAuth(*auth) if auth else None
+        self._client = httpx.Client(timeout=timeout)
 
     def __repr__(self) -> str:
         return f"CammraClient({redact(self._url)})"
 
-    def _get(self, path: str, params: dict | None = None) -> httpx.Response:
-        with httpx.Client(timeout=self.timeout) as c:
-            r = c.get(self.base + path, params=params, auth=httpx.DigestAuth(*self._auth) if self._auth else None)
-            if r.status_code == 401 and self._auth:
-                r = c.get(self.base + path, params=params, auth=httpx.BasicAuth(*self._auth))
-            r.raise_for_status()
-            return r
+    def _get(self, path: str, params: dict | None = None) -> bytes:
+        """GET en flux, abandonné au-delà de `max_bytes` (caméra défaillante ou usurpée)."""
+        for auth in (self._digest, self._basic) if self._digest else (None,):
+            with self._client.stream("GET", self.base + path, params=params, auth=auth) as r:
+                if r.status_code == 401 and auth is self._digest and self._basic is not None:
+                    continue
+                r.raise_for_status()
+                chunks, size = [], 0
+                for chunk in r.iter_bytes():
+                    size += len(chunk)
+                    if size > self.max_bytes:
+                        raise ValueError("réponse trop volumineuse")
+                    chunks.append(chunk)
+                return b"".join(chunks)
+        raise ValueError("authentification refusée")
+
+    def close(self) -> None:
+        self._client.close()
 
     def fetch(self, since: datetime, until: datetime) -> list[PlateRead]:
         out: list[PlateRead] = []
+        seen: set[str] = set()
         offset = 0
-        while True:
+        for _ in range(MAX_PAGES):  # borne : une caméra qui ignore « offset » ne doit pas boucler sans fin
             params = {
                 "timestampfrom": int(since.timestamp() * 1e6),
                 "timestampto": int(until.timestamp() * 1e6),
@@ -109,13 +130,16 @@ class CammraClient:
                 "limit": self.page,
                 "offset": offset,
             }
-            events = EVENT.findall(self._get("search.cgi", params).text)
+            events = EVENT.findall(self._get("search.cgi", params).decode("utf-8", "replace"))
+            new = 0
             for e in events:
                 ts = _to_int(_tag(e, "TS"))
                 car = _tag(e, "CAR_ID")
                 text = _tag(e, "LPR_UTF8") or _tag(e, "LPR")
-                if ts is None or not car or not text:
-                    continue
+                if ts is None or not car or not text or not SAFE_ID.fullmatch(car) or car in seen:
+                    continue  # identifiant inattendu (sert dans des noms de fichiers) ou déjà vu
+                seen.add(car)
+                new += 1
                 out.append(
                     PlateRead(
                         self.source,
@@ -129,7 +153,7 @@ class CammraClient:
                         _tag(e, "ROI_BMP"),
                     )
                 )
-            if not events:  # la caméra plafonne la taille des pages : on avance jusqu'à une page vide
+            if not events or not new:  # page vide, ou rien de nouveau (caméra qui ignore « offset »)
                 break
             offset += len(events)
         seen, unique = set(), []
@@ -144,8 +168,7 @@ class CammraClient:
             return None
         try:
             name = re.search(r"name=([^&]+)", path)
-            r = self._get("tools.cgi", {"action": "getImage", "name": name.group(1) if name else path})
-            return r.content
+            return self._get("tools.cgi", {"action": "getImage", "name": name.group(1) if name else path})
         except Exception as exc:  # noqa: BLE001 — une image manquante ne bloque pas la collecte
             log.debug("image de plaque indisponible : %s", exc)
             return None
@@ -156,6 +179,7 @@ class PlateCollector:
         self.client, self.repo, self.store, self.cfg = client, repo, store, cfg
         self._stop = threading.Event()
         self.last_error: str | None = None
+        self._last_purge: datetime | None = None
 
     def poll(self, now: datetime | None = None) -> int:
         now = now or datetime.now().astimezone()
@@ -196,14 +220,18 @@ class PlateCollector:
                 n = self.poll()
                 if n:
                     log.debug("lecture de plaques : %d nouvelle(s) lecture(s)", n)
-                self.purge()
+                now = datetime.now().astimezone()
+                if self._last_purge is None or (now - self._last_purge).total_seconds() >= 3600:
+                    self.purge(now)  # une fois par heure suffit (conservation en heures)
+                    self._last_purge = now
             except Exception as exc:  # noqa: BLE001 — on réessaie au prochain cycle
-                self.last_error = str(exc)
-                log.warning("lecture de plaques indisponible : %s", redact(str(exc)))
+                self.last_error = type(exc).__name__
+                log.warning("lecture de plaques indisponible : %s", type(exc).__name__)
             self._stop.wait(self.cfg.poll_interval_s)
 
     def stop(self) -> None:
         self._stop.set()
+        self.client.close()
 
 
 def build_collector(cfg: PlatesConfig, repo, store) -> PlateCollector | None:
