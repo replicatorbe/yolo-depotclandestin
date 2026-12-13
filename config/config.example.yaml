@@ -20,6 +20,7 @@ web:
   public_url: null            # ex. http://serveur:8080 (lien dans les notifications)
 
 notifications:
+  camera_events: false        # prévenir aussi d'une image dégradée (buée sur le dôme, éblouissement)
   webhook:
     enabled: false
     url: null                 # ex. ${DEPOTWATCH_WEBHOOK_URL}
@@ -44,6 +45,9 @@ verification:                 # contrôles avant de confirmer un dépôt
   history_minutes: 30
   match_similarity: 0.75      # la région ressemble à ce qu'on voyait avant : pas un dépôt
   ghost_ratio: 1.5            # contour plus net dans la référence que maintenant : « fantôme »
+  shadow_texture_similarity: 0.8  # texture du sol conservée, seule la luminosité change : ombre ou reflet
+  stability_probe_s: 30       # image témoin du candidat, comparée ensuite toutes les 3 s
+  stability_similarity: 0.7   # contenu qui change souvent (feuillage, reflet, flaque) : écarté
   unrecognized: review        # objet non reconnu par le modèle : review (à vérifier) | alert | ignore
 
 cameras:
@@ -69,4 +73,5 @@ cameras:
       relearn_seconds: 20       # après phares / éclairage / coupure : image stable exigée avant de reprendre
       relearn_max_seconds: 180  # … mais pas plus longtemps (la caméra ne reste pas aveugle)
       max_frame_gap_s: 30       # coupure du flux au-delà de laquelle la référence est réapprise
+      degraded_seconds: 120     # image voilée / éblouie / noire depuis ce délai : détection suspendue
       buffer_minutes: 15

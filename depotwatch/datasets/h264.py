@@ -12,10 +12,10 @@ import struct
 import subprocess
 import tempfile
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-FILETIME_EPOCH = datetime(1601, 1, 1, tzinfo=timezone.utc)
+FILETIME_EPOCH = datetime(1601, 1, 1, tzinfo=UTC)
 
 
 @dataclass(slots=True)
@@ -53,9 +53,24 @@ def _ffmpeg() -> str:
 def count_frames(raw: Path) -> int:
     probe = shutil.which("ffprobe") or "ffprobe"
     out = subprocess.run(
-        [probe, "-v", "error", "-f", "h264", "-count_frames", "-select_streams", "v:0",
-         "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", str(raw)],
-        capture_output=True, text=True, check=True,
+        [
+            probe,
+            "-v",
+            "error",
+            "-f",
+            "h264",
+            "-count_frames",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=nb_read_frames",
+            "-of",
+            "csv=p=0",
+            str(raw),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout.strip()
     return int(out.split()[0]) if out else 0
 
@@ -83,10 +98,29 @@ def convert(
             fps = frames / max(1e-6, (end - start).total_seconds())
         out.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(
-            [_ffmpeg(), "-v", "error", "-y", "-f", "h264", "-i", str(raw),
-             "-vf", f"setpts=N/({fps:.6f}*TB),scale=-2:'min({max_height},ih)'",
-             "-r", f"{fps:.6f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-             str(out)],
+            [
+                _ffmpeg(),
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "h264",
+                "-i",
+                str(raw),
+                "-vf",
+                f"setpts=N/({fps:.6f}*TB),scale=-2:'min({max_height},ih)'",
+                "-r",
+                f"{fps:.6f}",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "23",
+                "-pix_fmt",
+                "yuv420p",
+                str(out),
+            ],
             check=True,
         )
     return ConvertResult(out, frames, fps)

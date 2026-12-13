@@ -67,9 +67,7 @@ def propose_boxes(
     fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)))
     n, _, stats, _ = cv2.connectedComponentsWithStats(fg, connectivity=8)
     min_area = max(16, int(min_area_ratio * h * w))
-    boxes = [
-        BBox(int(x), int(y), int(x + bw), int(y + bh)) for x, y, bw, bh, area in stats[1:n] if area >= min_area
-    ]
+    boxes = [BBox(int(x), int(y), int(x + bw), int(y + bh)) for x, y, bw, bh, area in stats[1:n] if area >= min_area]
     return _merge(boxes)
 
 

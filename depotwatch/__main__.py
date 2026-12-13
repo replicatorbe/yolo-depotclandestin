@@ -211,7 +211,20 @@ def cmd_mivia_manifest(args: argparse.Namespace) -> int:
     videos = load_index(Path(args.root))
     if args.only:
         videos = [v for v in videos if v.kind in args.only.split(",")]
-    out = to_manifest(videos, Path(args.out), freeze_s=args.freeze, limit=args.limit)
+    check = None
+    if args.check_actors:
+        from depotwatch.datasets.proposals import frame_at
+        from depotwatch.models.domain import DetectionKind
+        from depotwatch.services.detector import YoloDetector
+
+        det = YoloDetector("yolo26n.pt")
+
+        def check(path: Path) -> bool:
+            img = frame_at(path, None)
+            kinds = {d.kind for d in det.detect(img)} if img is not None else set()
+            return bool(kinds & {DetectionKind.PERSON, DetectionKind.VEHICLE})
+
+    out = to_manifest(videos, Path(args.out), freeze_s=args.freeze, limit=args.limit, actor_check=check)
     pos = sum(v.positive for v in videos[: args.limit or None])
     print(f"{min(len(videos), args.limit or len(videos))} vidéo(s) ({pos} avec dépôt) → {out}")
     return 0
@@ -272,6 +285,7 @@ def main(argv: list[str] | None = None) -> int:
     mm.add_argument("--freeze", type=float, default=60, help="prolongation de la dernière image (s)")
     mm.add_argument("--limit", type=int, default=None)
     mm.add_argument("--only", help="types retenus, ex. static,normal")
+    mm.add_argument("--check-actors", action="store_true", help="classer les clips finissant avec une personne")
     mm.set_defaults(func=cmd_mivia_manifest)
 
     args = p.parse_args(argv)

@@ -30,6 +30,10 @@ Un dépôt n'est pas reconnu par sa forme (les objets sont trop variés) mais pa
    **incertain, à vérifier** (visible dans l'interface, sans notification par défaut).
    Un changement d'éclairage global (phares, lampadaires, bascule infrarouge) ou une coupure du
    flux fait passer en **réapprentissage** : la référence n'est fixée qu'une fois l'image stable.
+   Sont aussi écartées les **ombres et taches de lumière** (texture du sol conservée) et les régions
+   **instables** (feuillage, reflets, flaques : contenu qui change pendant l'observation).
+   Une **image dégradée** (buée sur le dôme, éblouissement, image noire) suspend la détection et
+   s'affiche dans l'interface ; un événement peut être envoyé (`notifications.camera_events`).
 6. **Preuves** : image avant le passage, image après, image du passage (personne/véhicule),
    image annotée, séquence MP4 du passage. Le type d'objet est estimé si possible (« valise »,
    « pneu »…).
@@ -101,6 +105,32 @@ uv run depotwatch replay cam1 video.mp4 # rejoue une vidéo (réglages, essais)
 Vérification (`verification`) : `match_similarity` (0,75), `ghost_ratio` (1,5), `history_minutes` (30),
 `unrecognized` (`review` | `alert` | `ignore`). Chaque dépôt garde le résumé de sa vérification dans sa fiche.
 
+## Mesurer la fiabilité
+
+`depotwatch evaluate MANIFESTE.yaml [--json rapport.json]` rejoue des vidéos de référence annotées et
+donne dépôts trouvés / manqués, fausses alertes, précision, rappel, délai d'alerte et fausses alertes
+par heure, au total et par groupe, ainsi que les candidats écartés par raison.
+
+```yaml
+defaults:
+  zones: [{kind: watch, points: [[0.05, 0.35], [0.95, 0.35], [0.95, 0.75], [0.05, 0.75]]}]
+  rules: {static_seconds: 300}
+  tolerance_before_s: 120     # alerte acceptée de 2 min avant…
+  tolerance_after_s: 900      # … à 15 min après le moment attendu
+items:
+  - video: enregistrements/depot.mp4
+    start: 2026-10-29T14:40:00+01:00
+    fps: 1.43                 # cadence réelle si le fichier en annonce une autre (export de VMS)
+    group: {period: day}
+    expected: [{at: 2026-10-29T14:42:55+01:00}]   # ou at_s: secondes depuis le début ; bbox optionnelle
+  - video: enregistrements/nuit-calme.mp4         # aucun dépôt attendu : toute alerte est fausse
+```
+
+Jeu public de référence : `depotwatch mivia-manifest datasets/mivia/test --check-actors` (voir plus bas).
+Ces clips courts (≈ 15 s) sont prolongés en figeant la dernière image ; ceux qui finissent avec une
+personne ou un véhicule visible (« fin=acteur ») ne peuvent pas être jugés, le chiffre utile est
+celui des « fin=libre ». Les vidéos de son propre site restent la mesure de référence.
+
 ## Interface web
 
 - **Alertes** : liste des dépôts (miniature, caméra, heure, statut), filtres.
@@ -154,6 +184,33 @@ Sources publiques utilisables :
 | [Illegal Dumping Detection 2](https://universe.roboflow.com/project-elevate-aogxn/illegal-dumping-detection-2-jslqb) (Roboflow) | cardboard, garbage bag, mattress… | voir la page du jeu |
 | [Illegal Dumping w/o People](https://universe.roboflow.com/project-lvpj5/illegal-dumping-w-o-people-0k00a) (Roboflow) | Box, Chair, Plastic bag, Luggage and bags, Shopping trolley… | CC BY 4.0 |
 | [env-tech-enforcement](https://github.com/Yuki416/env-tech-enforcement) | vidéos CCTV routières (car, person, litter, garbage) | voir le dépôt, utile pour valider |
+
+### Images vues par une caméra de surveillance
+
+Les photos d'Open Images sont prises de près ; une caméra de surveillance filme de haut, de loin,
+souvent de nuit. Trois sources complètent la banque :
+
+1. **Mivia-IWDD-500** — 500 vidéos réelles de vidéosurveillance (250 dépôts, 250 négatifs difficiles) :
+   ```bash
+   python scripts/fetch_mivia.py                                  # → datasets/mivia/{train,test}
+   depotwatch mivia-propose datasets/mivia/train --data-dir data-review   # objets apparus, hors personnes/véhicules
+   depotwatch review --data-dir data-review                       # valider : Vrai dépôt / Fausse alerte
+   depotwatch export-dataset --data-dir data-review --out datasets/mivia-yolo
+   ```
+   Greco A., Ricciardi A. V., Sansone C., Vento B., *Benchmarking illegal waste dumping detection: a public
+   video dataset and a reference baseline*, Image and Vision Computing 174 (2026) 106125 —
+   [dépôt](https://github.com/MiviaLab/IllegalWasteDumping). Licence non encore fixée par les auteurs :
+   usage local d'évaluation et d'entraînement, citer l'article.
+2. **Vos propres enregistrements** (export du VMS) : `python scripts/h264_to_mp4.py block*.blk -o x.mp4 --fps …`
+   pour les flux H.264 bruts, puis `depotwatch replay` vers une base de revue, `review`, `export-dataset`.
+3. **Images composées** sur votre scène : objets détourés d'Open Images posés au sol, à l'échelle de la
+   perspective, avec ombre et rendu caméra (nuit infrarouge, flou, compression) :
+   ```bash
+   uvx --with fiftyone python scripts/export_cutouts.py --out datasets/cutouts
+   python scripts/compose_cctv.py --backgrounds fonds/ --cutouts datasets/cutouts --config config/config.yaml --camera cam1 --n 1000
+   ```
+
+Une proposition automatique n'entre jamais dans la banque sans validation humaine.
 
 Les jeux de données et modèles entraînés restent en local (`datasets/`, `models/`, `runs/` sont ignorés par git).
 

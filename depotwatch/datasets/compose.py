@@ -169,8 +169,12 @@ def write_dataset(
         written += 1
     (out / "data.yaml").write_text(
         yaml.safe_dump(
-            {"path": str(out.resolve()), "train": "images/train", "val": "images/train",
-             "names": dict(enumerate(DATASET_CLASSES))}
+            {
+                "path": str(out.resolve()),
+                "train": "images/train",
+                "val": "images/train",
+                "names": dict(enumerate(DATASET_CLASSES)),
+            }
         )
     )
     return written

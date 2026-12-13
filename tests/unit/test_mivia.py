@@ -45,3 +45,12 @@ def test_manifest_from_index(tmp_path):
     assert items[0].expected and items[0].group == {"kind": "static", "period": "day"}
     assert items[1].expected == []
     assert (items[0].expected[0].at - items[0].start).total_seconds() == 3
+
+
+def test_manifest_groups_clips_ending_with_actor(tmp_path):
+    make(tmp_path, "vid0001", "true", 3, "static dumping", "day")
+    make(tmp_path, "vid0002", "true", 3, "static dumping", "day")
+    out = tmp_path / "m.yaml"
+    to_manifest(load_index(tmp_path), out, actor_check=lambda p: p.stem == "vid0002")
+    items = load_manifest(out)
+    assert items[0].group["fin"] == "libre" and items[1].group["fin"] == "acteur"
