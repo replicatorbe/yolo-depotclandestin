@@ -14,6 +14,7 @@ import re
 import shutil
 import struct
 import subprocess
+import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -61,17 +62,43 @@ class LocalFS:
 class SmbFS:
     """Partage SMB en lecture seule (smbprotocol). Les identifiants ne sont jamais journalisés."""
 
+    RETRIES = 3
+
     def __init__(self, server: str, username: str | None, password: str | None):
         import smbclient
 
         self._smb = smbclient
+        self._session = (server, username, password)
         smbclient.register_session(server, username=username, password=password)
 
+    def _retry(self, fn, *args):
+        """Coupure réseau ou session SMB perdue : on rouvre la session et on réessaie (3 fois, attente croissante)."""
+        for attempt in range(self.RETRIES):
+            try:
+                return fn(*args)
+            except FileNotFoundError:
+                raise
+            except (OSError, ValueError) as exc:
+                if attempt == self.RETRIES - 1:
+                    raise
+                log.info("SMB : %s, reconnexion (essai %d)", type(exc).__name__, attempt + 2)
+                time.sleep(2 * (attempt + 1))
+                try:
+                    self._smb.reset_connection_cache()
+                    server, user, pwd = self._session
+                    self._smb.register_session(server, username=user, password=pwd)
+                except Exception:  # noqa: BLE001 — l'essai suivant le dira
+                    pass
+        return None
+
     def listdir(self, path: str) -> list[str]:
-        return self._smb.listdir(path)
+        return self._retry(self._smb.listdir, path)
 
     def list_blocks(self, folder: str) -> list[tuple[str, datetime | None]]:
         """Blocs datés par la liste du dossier (date de création ≈ début du bloc + 3 s), sans les ouvrir."""
+        return self._retry(self._list_blocks, folder)
+
+    def _list_blocks(self, folder: str) -> list[tuple[str, datetime | None]]:
         out = []
         for e in self._smb.scandir(folder):
             try:
@@ -85,6 +112,9 @@ class SmbFS:
         return self.read_head(path, 1 << 31)
 
     def read_head(self, path: str, n: int) -> bytes:
+        return self._retry(self._read_head, path, n)
+
+    def _read_head(self, path: str, n: int) -> bytes:
         with self._smb.open_file(path, mode="rb") as f:
             chunks, size = [], 0
             while size < n:  # par petits morceaux : le serveur limite les « crédits » SMB par requête

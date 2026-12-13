@@ -230,3 +230,42 @@ def test_prospection_page(tmp_path):
     assert client.get("/prospection/thumb/999").status_code == 404
     assert client.get("/api/prospection").json()["ranking"][0]["proposals"] == 3
     repo.close()
+
+
+def test_smb_reconnects_after_network_error(monkeypatch):
+    import types
+
+    from depotwatch.crosscheck import sources
+
+    calls = {"open": 0, "reset": 0, "register": 0}
+
+    class File:
+        def __init__(self):
+            self.data = b"abcdef"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, n):
+            d, self.data = self.data[:n], self.data[n:]
+            return d
+
+    def open_file(path, mode="rb"):
+        calls["open"] += 1
+        if calls["open"] == 1:
+            raise OSError(49, "Can't assign requested address")
+        return File()
+
+    fake = types.SimpleNamespace(
+        register_session=lambda *a, **k: calls.__setitem__("register", calls["register"] + 1),
+        reset_connection_cache=lambda: calls.__setitem__("reset", calls["reset"] + 1),
+        open_file=open_file,
+    )
+    monkeypatch.setitem(__import__("sys").modules, "smbclient", fake)
+    monkeypatch.setattr(sources.time, "sleep", lambda s: None)
+    fs = sources.SmbFS("srv", "u", "p")
+    assert fs.read_head("x", 4) == b"abcd"
+    assert calls == {"open": 2, "reset": 1, "register": 2}
