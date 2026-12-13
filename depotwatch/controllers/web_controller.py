@@ -51,7 +51,14 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict) -> FastAP
     camera_names = {c.id: c.name for c in cfg.cameras}
 
     def ctx(request: Request, **kw) -> dict:
-        return {"request": request, "camera_names": camera_names, "status_labels": STATUS_LABELS, **kw}
+        live = cfg.plates.enabled and cfg.plates.live_view
+        return {
+            "request": request,
+            "camera_names": camera_names,
+            "status_labels": STATUS_LABELS,
+            "live_plates": live,
+            **kw,
+        }
 
     def get_deposit(deposit_id: int) -> Deposit:
         dep = repo.get(deposit_id)
@@ -114,6 +121,33 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict) -> FastAP
     def deposit_status_form(deposit_id: int, status: str = Form(...), note: str | None = Form(None)):
         apply_status(get_deposit(deposit_id), status, note)
         return RedirectResponse(f"/deposits/{deposit_id}", status_code=303)
+
+    def live_plates_enabled() -> None:
+        if not (cfg.plates.enabled and cfg.plates.live_view):
+            raise HTTPException(404, "vue des plaques désactivée")
+
+    @app.get("/plates", dependencies=[Depends(auth), Depends(live_plates_enabled)])
+    def plates_page(request: Request, credentials: HTTPBasicCredentials | None = Depends(security)):
+        user = credentials.username if credentials and credentials.username else "local"
+        repo.log_plate_access(0, user, datetime.now().astimezone())  # 0 : vue temps réel
+        return templates.TemplateResponse(request, "plates.html", ctx(request, interval=cfg.plates.poll_interval_s))
+
+    @app.get("/api/plates/latest", dependencies=[Depends(auth), Depends(live_plates_enabled)])
+    def api_plates_latest(limit: int = 30):
+        out = []
+        for r in repo.latest_plates(min(max(1, limit), 200)):
+            out.append(
+                {
+                    "ts": r.ts.isoformat(),
+                    "text": r.text,
+                    "country": r.country,
+                    "direction": r.direction,
+                    "confidence": r.confidence,
+                    "plate_url": f"/evidence/{r.plate_path}" if r.plate_path else None,
+                    "vehicle_url": f"/evidence/{r.vehicle_path}" if r.vehicle_path else None,
+                }
+            )
+        return {"plates": out}
 
     @app.get("/cameras/{camera_id}", dependencies=[Depends(auth)])
     def camera_page(request: Request, camera_id: str):

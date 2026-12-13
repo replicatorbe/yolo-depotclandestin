@@ -41,6 +41,7 @@ def event(car_id, dt, text="1ABC123", direction=2, conf=0.8):
 class FakeCamera(BaseHTTPRequestHandler):
     events: list = []
     requests: list = []
+    cap = 1000
 
     def do_GET(self):  # noqa: N802
         u = urlparse(self.path)
@@ -50,6 +51,7 @@ class FakeCamera(BaseHTTPRequestHandler):
             lo, hi = int(q["timestampfrom"][0]), int(q["timestampto"][0])
             sel = [e for e in FakeCamera.events if lo <= e[1] <= hi]
             off, lim = int(q.get("offset", ["0"])[0]), int(q.get("limit", ["100"])[0])
+            lim = min(lim, FakeCamera.cap)  # la vraie caméra plafonne le nombre de résultats par page
             body = "<events>" + "".join(e[0] for e in sel[off : off + lim]) + "</events>"
             data, ctype = body.encode(), "text/xml"
         elif u.path.endswith("tools.cgi"):
@@ -71,7 +73,7 @@ class FakeCamera(BaseHTTPRequestHandler):
 def camera():
     srv = HTTPServer(("127.0.0.1", 0), FakeCamera)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    FakeCamera.events, FakeCamera.requests = [], []
+    FakeCamera.events, FakeCamera.requests, FakeCamera.cap = [], [], 1000
     yield f"http://user:secret@127.0.0.1:{srv.server_port}"
     srv.shutdown()
 
@@ -174,3 +176,11 @@ def test_notification_payload_never_contains_plate():
         "cam1", DepositStatus.CONFIRMED, T, T, [0.1, 0.1, 0.2, 0.2], 0.01, T, id=5, verification=plates_summary(c)
     )
     assert "1XYZ999" not in str(build_payload(dep, "Bulle", None))
+
+
+def test_client_handles_camera_page_cap(camera):
+    FakeCamera.cap = 50  # observé sur la vraie caméra : au plus ~50 résultats par requête
+    for i in range(120):
+        add(1000 + i, T + timedelta(seconds=i))
+    reads = CammraClient(camera, page=100).fetch(T - timedelta(minutes=1), T + timedelta(minutes=5))
+    assert len(reads) == 120 and len({r.car_id for r in reads}) == 120

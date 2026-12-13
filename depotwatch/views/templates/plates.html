@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Plaques en temps réel{% endblock %}
+{% block content %}
+<h1>Plaques en temps réel</h1>
+<p class="muted">Lectures de la caméra de plaques, mises à jour automatiquement. Données personnelles :
+consultation enregistrée ; lectures non liées à un dépôt effacées automatiquement.</p>
+<table id="plates">
+  <thead><tr><th>Heure</th><th>Plaque</th><th>Pays</th><th>Sens</th><th>Confiance</th><th>Image</th><th>Véhicule</th></tr></thead>
+  <tbody><tr><td colspan="7">Chargement…</td></tr></tbody>
+</table>
+<script>
+async function refresh() {
+  try {
+    const r = await fetch("/api/plates/latest?limit=30", {credentials: "same-origin"});
+    if (!r.ok) return;
+    const data = await r.json();
+    const tbody = document.querySelector("#plates tbody");
+    tbody.innerHTML = "";
+    for (const p of data.plates) {
+      const tr = document.createElement("tr");
+      const t = new Date(p.ts).toLocaleTimeString("fr-BE");
+      const cells = [t, p.text, p.country || "", p.direction ?? "", p.confidence != null ? p.confidence.toFixed(2) : ""];
+      for (const c of cells) { const td = document.createElement("td"); td.textContent = c; tr.appendChild(td); }
+      for (const url of [p.plate_url, p.vehicle_url]) {
+        const td = document.createElement("td");
+        if (url) { const a = document.createElement("a"); a.href = url; a.target = "_blank";
+                   const img = document.createElement("img"); img.src = url; img.style.height = "32px";
+                   a.appendChild(img); td.appendChild(a); }
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    if (!data.plates.length) tbody.innerHTML = '<tr><td colspan="7">Aucune lecture pour l’instant.</td></tr>';
+  } catch (e) {}
+}
+refresh();
+setInterval(refresh, {{ [interval, 5] | max | int }} * 1000);
+</script>
+{% endblock %}

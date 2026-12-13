@@ -300,6 +300,11 @@ class DepositRepository:
             )
         return cur.lastrowid if cur.rowcount else None
 
+    def latest_plates(self, limit: int = 30):
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM plates ORDER BY ts DESC LIMIT ?", (limit,)).fetchall()
+        return [_plate_from_row(r) for r in rows]
+
     def last_plate_ts(self, source: str):
         with self._lock:
             row = self._conn.execute("SELECT MAX(ts) FROM plates WHERE source=?", (source,)).fetchone()

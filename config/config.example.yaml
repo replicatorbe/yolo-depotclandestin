@@ -56,7 +56,8 @@ verification:                 # contrôles avant de confirmer un dépôt
 plates:                       # caméra de lecture de plaques (CAMMRA LPR sur Axis) — DÉSACTIVÉ par défaut
   enabled: false              # n'activer qu'après validation du délégué à la protection des données
   url: "http://${ANPR_USER}:${ANPR_PASSWORD}@192.0.2.20"
-  poll_interval_s: 60
+  poll_interval_s: 60         # 10 pour une vue en temps réel
+  live_view: false            # page « Plaques » en temps réel (tous les passages) : pour vérifier, puis désactiver
   retention_hours: 72         # lectures non liées à un dépôt : effacées après 72 h
   offset_s: 13                # délai départ du véhicule → lecture de sa plaque (depotwatch calibrate-plates)
   tolerance_s: 20

@@ -161,7 +161,10 @@ class PlatesConfig(BaseModel):
 
     enabled: bool = False
     url: str | None = None  # ex. http://${ANPR_USER}:${ANPR_PASSWORD}@192.0.2.20
-    poll_interval_s: float = Field(60, ge=10)
+    poll_interval_s: float = Field(60, ge=5)
+    live_view: bool = Field(
+        False, description="page « plaques en temps réel » (tous les passages ; consultation tracée)"
+    )
     retention_hours: float = Field(72, gt=0, description="lectures non liées à un dépôt : effacées après")
     offset_s: float = Field(13, description="délai entre le départ du véhicule et la lecture de sa plaque")
     tolerance_s: float = Field(20, gt=0)

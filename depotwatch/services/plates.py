@@ -129,9 +129,15 @@ class CammraClient:
                         _tag(e, "ROI_BMP"),
                     )
                 )
-            if len(events) < self.page:
-                return sorted(out, key=lambda r: r.ts)
-            offset += self.page
+            if not events:  # la caméra plafonne la taille des pages : on avance jusqu'à une page vide
+                break
+            offset += len(events)
+        seen, unique = set(), []
+        for r in sorted(out, key=lambda r: r.ts):
+            if r.car_id not in seen:
+                seen.add(r.car_id)
+                unique.append(r)
+        return unique
 
     def image(self, path: str | None) -> bytes | None:
         if not path:

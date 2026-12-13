@@ -211,3 +211,21 @@ def test_vehicle_section_shows_plate_and_logs_access(tmp_path):
     assert len(repo.plate_accesses(dep.id)) == 1
     assert "1TST001" not in client.get("/").text  # jamais dans la liste
     assert "1TST001" not in str(client.get(f"/api/deposits/{dep.id}").json())  # ni dans l'API générale
+
+
+def test_live_plates_view_only_when_enabled_and_logged(tmp_path):
+    from depotwatch.config import PlatesConfig
+    from depotwatch.services.plates import PlateRead
+
+    cfg = make_cfg(tmp_path)
+    repo = DepositRepository(cfg.db_path)
+    repo.add_plate(PlateRead("anpr", "1", NOW, "1LIV001", "BEL", 2, 0.9, "plates/x_lp.jpg", None))
+    off = TestClient(create_app(cfg, repo, {}))
+    assert off.get("/plates").status_code == 404 and off.get("/api/plates/latest").status_code == 404
+    cfg.plates = PlatesConfig(enabled=True, url="http://cam", live_view=True)
+    on = TestClient(create_app(cfg, repo, {}))
+    assert "Plaques en temps réel" in on.get("/plates").text
+    data = on.get("/api/plates/latest").json()
+    assert data["plates"][0]["text"] == "1LIV001" and data["plates"][0]["plate_url"] == "/evidence/plates/x_lp.jpg"
+    assert len(repo.plate_accesses(0)) >= 1  # vue temps réel consignée (dépôt 0)
+    repo.close()

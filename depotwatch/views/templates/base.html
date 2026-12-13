@@ -11,6 +11,7 @@
     <a class="brand" href="/">DepotWatch</a>
     <nav>
       <a href="/">Alertes</a>
+      {% if live_plates %}<a href="/plates">Plaques</a>{% endif %}
       {% for cid, cname in camera_names.items() %}<a href="/cameras/{{ cid }}">{{ cname }}</a>{% endfor %}
     </nav>
   </header>

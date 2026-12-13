@@ -147,6 +147,9 @@ départ du véhicule relié au dépôt (suivi des acteurs).
 - **Discrétion** : la plaque n'apparaît que dans la fiche du dépôt (jamais dans la liste, l'API générale,
   les notifications ni les journaux) ; chaque consultation est enregistrée.
 - `depotwatch check-plates --url …` teste l'accès à la caméra sans afficher de plaque.
+- **Vue en temps réel** (`plates.live_view: true`, avec `poll_interval_s: 10`) : page « Plaques » listant
+  les dernières lectures, mise à jour automatiquement, consultation tracée. Utile pour vérifier le
+  fonctionnement ; à désactiver ensuite si seules les plaques liées à un dépôt doivent être visibles.
 
 ## Interface web
 
