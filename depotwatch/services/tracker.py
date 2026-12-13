@@ -8,11 +8,13 @@ confirmé à l'acteur qui s'est approché de l'objet (« auteur probable »). Ri
 from __future__ import annotations
 
 import itertools
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from depotwatch.models.domain import BBox, Detection, DetectionKind
 
+MAX_POINTS = 4000  # ≈ 33 min à 2 images/s : bien au-delà de la mémoire utile pour relier un dépôt
 KIND_FR = {DetectionKind.PERSON: "personne", DetectionKind.VEHICLE: "véhicule"}
 
 
@@ -20,7 +22,9 @@ KIND_FR = {DetectionKind.PERSON: "personne", DetectionKind.VEHICLE: "véhicule"}
 class Track:
     id: int
     kind: DetectionKind
-    points: list[tuple[datetime, BBox]] = field(default_factory=list)
+    # bornée : une voiture garée détectée en continu ajouterait ~170 000 points par jour
+    points: deque = field(default_factory=lambda: deque(maxlen=MAX_POINTS))
+    first_ts: datetime | None = None
     best_area: int = 0
     best_ts: datetime | None = None
     best_box: BBox | None = None
@@ -32,7 +36,7 @@ class Track:
 
     @property
     def first(self) -> datetime:
-        return self.points[0][0]
+        return self.first_ts if self.first_ts is not None else self.points[0][0]
 
     @property
     def last(self) -> datetime:
@@ -55,6 +59,8 @@ class Track:
         return BBox(int(b1.x1 + dx), int(b1.y1 + dy), int(b1.x2 + dx), int(b1.y2 + dy))
 
     def add(self, ts: datetime, box: BBox, label: str | None = None) -> None:
+        if self.first_ts is None:
+            self.first_ts = ts
         self.points.append((ts, box))
         if label:
             self.labels[label] = self.labels.get(label, 0) + 1
@@ -177,8 +183,8 @@ def author_for(
                 continue
             if any(
                 _center_dist(vb, pb) <= 1.5 * size + max(vb.width, vb.height) / 2
-                for _, vb in v.points[:: max(1, len(v.points) // 20)]
-                for _, pb in track.points[:: max(1, len(track.points) // 20)]
+                for _, vb in list(v.points)[:: max(1, len(v.points) // 20)]
+                for _, pb in list(track.points)[:: max(1, len(track.points) // 20)]
             ):
                 vehicle = v
                 break

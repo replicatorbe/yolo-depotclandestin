@@ -6,7 +6,7 @@ import logging
 import queue
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -32,6 +32,7 @@ from depotwatch.views.renderer import render_deposit, render_live
 log = logging.getLogger(__name__)
 
 LIVE_MAX_WIDTH = 1280
+LIVE_VIEW_TTL_S = 10.0  # après une demande, l'image en direct est tenue à jour pendant ce délai
 
 
 def box_in_image(box_frame: BBox, frame_wh: tuple[int, int], img: np.ndarray) -> BBox:
@@ -105,6 +106,7 @@ class CameraController:
         self.judge = judge
         self.tracker = Tracker(max_missing_s=cfg.rules.track_max_missing_s)
         self.plates_cfg = plates  # None : lecture de plaques désactivée
+        self._clip_threads: list[threading.Thread] = []
         self._departed: set[int] = set()
         self.judge_accept, self.judge_reject = judge_thresholds
         self.source = source
@@ -124,9 +126,12 @@ class CameraController:
         self._last_gray: np.ndarray | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self._fps_samples: list[float] = []
+        self._fps_samples: deque[float] = deque(maxlen=20)
+        self._last_view = -1e9  # dernière demande de l'image en direct (horloge monotone)
+        self._last_input: tuple | None = None  # (image, détections, heure) de la dernière analyse
+        self._rendered_ts: datetime | None = None
         self.rejections: Counter[str] = Counter()  # candidats écartés par raison (évaluation)
-        self.events: list[tuple[str, int]] = []  # (« confirmed » | « removed », id) — utile au rejeu
+        self.events: deque[tuple[str, int]] = deque(maxlen=1000)  # (« confirmed » | « removed », id) — rejeu
 
     # -- cycle de vie ---------------------------------------------------------
     def start(self) -> None:
@@ -152,6 +157,7 @@ class CameraController:
                 self.process(frame)
             except Exception:  # noqa: BLE001 — une image en erreur ne doit pas arrêter la caméra
                 log.exception("caméra %s : erreur de traitement", self.cfg.id)
+        self.wait_background()
         log.info("caméra %s : arrêt", self.cfg.id)
 
     # -- commandes depuis l'interface ----------------------------------------
@@ -233,8 +239,10 @@ class CameraController:
         for dep_id in result.removed:
             self._on_removed(dep_id, ts)
 
-        self._render(image, detections, ts)
-        self._fps_samples = (self._fps_samples + [time.monotonic() - t0])[-20:]
+        self._last_input = (image, detections, ts)
+        if time.monotonic() - self._last_view < LIVE_VIEW_TTL_S:  # quelqu'un regarde : image à jour
+            self._render(image, detections, ts)
+        self._fps_samples.append(time.monotonic() - t0)
 
     def _on_confirmed(self, ev, image: np.ndarray, gray: np.ndarray) -> None:
         assert self.monitor and self.engine
@@ -307,7 +315,7 @@ class CameraController:
                 folder, "annotee.jpg", render_deposit(image, self.cfg.zones, box_f, caption)
             ),
             visit_path=self.store.save_jpeg_bytes(folder, "passage.jpg", visit_frame[1]) if visit_frame else None,
-            clip_path=self.store.save_clip(folder, clip, self.rules.buffer_fps),
+            clip_path=None,  # séquence MP4 encodée en arrière-plan (voir plus bas)
             verification=summary,
             hd_path=self.store.save_jpeg(folder, "apres_hd.jpg", hd) if hd is not None else None,
             author_path=self._save_author(folder, author),
@@ -324,6 +332,7 @@ class CameraController:
             copy_to_deposit(self.store, folder, [m for m in vehicle_verdict.matches])
         self.engine.add_active(dep.id, cand.bbox, gray)
         self.events.append(("confirmed", dep.id))
+        self._save_clip_async(dep.id, folder, clip)
         log.warning(
             "caméra %s : %s #%d (%s, apparu %s) — %s",
             self.cfg.id,
@@ -335,6 +344,27 @@ class CameraController:
         )
         if self.notifier and status == DepositStatus.CONFIRMED:
             self.notifier.notify_async(dep, self.cfg.name)
+
+    def _save_clip_async(self, deposit_id: int, folder, clip) -> None:
+        """L'encodage MP4 (des dizaines d'images) ne doit pas bloquer l'analyse vidéo."""
+
+        def work() -> None:
+            try:
+                path = self.store.save_clip(folder, clip, self.rules.buffer_fps)
+                if path:
+                    self.repo.set_clip_path(deposit_id, path)
+            except Exception:  # noqa: BLE001
+                log.exception("caméra %s : séquence vidéo du dépôt #%d non enregistrée", self.cfg.id, deposit_id)
+
+        t = threading.Thread(target=work, name=f"clip-{deposit_id}", daemon=True)
+        self._clip_threads.append(t)
+        t.start()
+
+    def wait_background(self, timeout: float = 30.0) -> None:
+        """Attend la fin des écritures en arrière-plan (rejeu, évaluation, tests)."""
+        for t in list(self._clip_threads):
+            t.join(timeout)
+        self._clip_threads.clear()
 
     def _record_departures(self) -> None:
         """Heure et côté de sortie des véhicules (sans image) : calage avec la caméra de plaques."""
@@ -428,10 +458,21 @@ class CameraController:
         if ok:
             with self._latest_lock:
                 self._latest_jpeg = buf.tobytes()
+                self._rendered_ts = ts
 
     # -- lecture pour l'interface --------------------------------------------
     @property
     def latest_jpeg(self) -> bytes | None:
+        """Image en direct annotée ; fabriquée seulement quand elle est demandée (économie de calcul)."""
+        self._last_view = time.monotonic()
+        last = self._last_input
+        with self._latest_lock:
+            stale = last is not None and self._rendered_ts != last[2]
+        if stale and self.monitor is not None and self.engine is not None:
+            try:
+                self._render(*last)
+            except Exception:  # noqa: BLE001 — image indisponible pour cette requête seulement
+                log.debug("image en direct indisponible", exc_info=True)
         with self._latest_lock:
             return self._latest_jpeg
 

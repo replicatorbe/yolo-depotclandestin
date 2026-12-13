@@ -12,7 +12,7 @@ import numpy as np
 
 
 class FrameBuffer:
-    def __init__(self, minutes: float, fps: float, jpeg_quality: int = 80, max_width: int = 1280):
+    def __init__(self, minutes: float, fps: float, jpeg_quality: int = 72, max_width: int = 1280):
         self._max_age = timedelta(minutes=minutes)
         self._period = timedelta(seconds=1.0 / fps)
         self._quality = jpeg_quality

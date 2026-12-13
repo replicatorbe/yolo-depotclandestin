@@ -278,6 +278,11 @@ class DepositRepository:
             self._conn.execute(f"UPDATE deposits SET {assignments} WHERE id=?", (*self._row_values(d), d.id))
         return d
 
+    def set_clip_path(self, deposit_id: int, path: str) -> None:
+        """Mise à jour d'une seule colonne (n'écrase pas un statut changé entre-temps depuis l'interface)."""
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE deposits SET clip_path=? WHERE id=?", (path, deposit_id))
+
     def get(self, deposit_id: int) -> Deposit | None:
         with self._lock:
             row = self._conn.execute("SELECT * FROM deposits WHERE id=?", (deposit_id,)).fetchone()

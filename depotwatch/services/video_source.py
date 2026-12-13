@@ -49,6 +49,7 @@ class LiveSource:
         self.online = False
         self.last_error: str | None = None
         self.frames_read = 0
+        self._retrieve_period = 0.0  # fixé par frames() : on ne convertit pas les images qui seront jetées
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name=f"rtsp-{redact_url(self.url)}", daemon=True)
@@ -74,13 +75,22 @@ class LiveSource:
                 continue
             log.info("flux %s : connecté", redact_url(self.url))
             self.online, self.last_error = True, None
+            last_retrieve = 0.0
             while not self._stop.is_set():
-                ok, img = cap.read()
-                if not ok or img is None:
+                # grab() lit chaque paquet (le décodeur ne prend pas de retard) ; retrieve() — conversion
+                # couleur et copie — seulement à la cadence utile : la plupart des images seraient jetées
+                if not cap.grab():
                     self.online = False
                     self.last_error = "flux interrompu"
                     log.warning("flux %s : interrompu", redact_url(self.url))
                     break
+                now = time.monotonic()
+                if now - last_retrieve < self._retrieve_period:
+                    continue
+                ok, img = cap.retrieve()
+                if not ok or img is None:
+                    continue
+                last_retrieve = now
                 self.frames_read += 1
                 with self._cond:
                     self._latest = Frame(img, datetime.now().astimezone())
@@ -91,6 +101,7 @@ class LiveSource:
     def frames(self, fps: float) -> Iterator[Frame]:
         """Produit les images à la cadence demandée (la plus récente à chaque pas)."""
         period = 1.0 / fps
+        self._retrieve_period = period / 2  # deux fois la cadence d'analyse : image toujours fraîche
         last_ts: datetime | None = None
         while not self._stop.is_set():
             t0 = time.monotonic()
