@@ -10,9 +10,9 @@ config/*.local.yaml
 *.env
 
 # Données (preuves, base, jeux d'images, modèles)
-data/
-datasets/
-runs/
+/data/
+/datasets/
+/runs/
 /models/
 *.pt
 *.onnx
@@ -30,5 +30,5 @@ build/
 
 # Système
 .DS_Store
-bench/
-data-review/
+/bench/
+/data-review/
