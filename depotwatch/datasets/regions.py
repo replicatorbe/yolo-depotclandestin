@@ -278,3 +278,45 @@ def build_pair_dataset(
         stats.setdefault(r["split"], {}).setdefault(r["label"], 0)
         stats[r["split"]][r["label"]] += 1
     return stats
+
+
+# -- chasse aux pièges (hard negatives) ---------------------------------------------------
+
+
+def mine_hard_negatives(
+    images: list[np.ndarray],
+    scorer,
+    zone: list[tuple[float, float]],
+    out: Path,
+    index_csv: Path,
+    per_image: int = 3,
+    threshold: float = 0.3,
+    sizes: list[tuple[int, int]] | None = None,
+    n_try: int = 40,
+    val_share: float = 0.1,
+    seed: int = 0,
+) -> int:
+    """Zones d'images SANS dépôt que le juge note quand même haut → négatifs d'entraînement (« piege »)."""
+    rng = np.random.default_rng(seed)
+    sizes = sizes or [(30, 30), (50, 40), (70, 60), (100, 80)]
+    rows = []
+    for k, img in enumerate(images):
+        h, w = img.shape[:2]
+        cfg = ComposeConfig(zone=zone)
+        area = _zone_box(cfg, w, h, grow=0.0)
+        scored = []
+        for b in _random_boxes(rng, area, sizes, [], n_try):
+            crop = _crop(img, b)
+            scored.append((scorer.score(crop), crop))
+        for sc, crop in sorted(scored, key=lambda x: -x[0])[:per_image]:
+            if sc < threshold:
+                break
+            split = "val" if rng.random() < val_share else "train"
+            d = Path(out) / split / "fond"
+            d.mkdir(parents=True, exist_ok=True)
+            p = d / f"piege_{hashlib.sha1(crop.tobytes()).hexdigest()[:12]}_{k}.jpg"
+            cv2.imwrite(str(p), crop, [cv2.IMWRITE_JPEG_QUALITY, 92])
+            rows.append({"path": str(p.resolve()), "label": "fond", "source": "piege", "split": split})
+    with open(index_csv, "a", newline="") as f:
+        csv.DictWriter(f, fieldnames=["path", "label", "source", "split"]).writerows(rows)
+    return len(rows)

@@ -67,16 +67,34 @@ class Judge:
             raise ValueError(f"le modèle {model} n'a pas de classe « {POSITIVE} » : {names}")
         log.info("juge chargé : %s", model)
 
-    def prob_crop(self, crop: np.ndarray) -> float:
+    def _predict_one(self, crop: np.ndarray) -> float:
         with self._lock:
             r = self._model.predict(crop, device=self._device, verbose=False)[0]
         return float(r.probs.data[self._pos])
+
+    def prob_crop(self, crop: np.ndarray) -> float:
+        """Région déjà découpée (ou paire déjà fabriquée). TTA : moyenne avec le miroir."""
+        if not self.tta:
+            return self._predict_one(crop)
+        return (self._predict_one(crop) + self._predict_one(cv2.flip(crop, 1))) / 2
 
     def prob(self, frame: np.ndarray, bbox: BBox) -> float | None:
         h, w = frame.shape[:2]
         reg = classification_region(bbox, w, h)
         crop = frame[reg.y1 : reg.y2, reg.x1 : reg.x2]
-        return self.prob_crop(crop) if crop.size else None
+        if not crop.size:
+            return None
+        if not self.tta:
+            return self._predict_one(crop)
+        # TTA : région, miroir, marge élargie (×1,3) et resserrée (×0,8)
+        scores = [self._predict_one(crop), self._predict_one(cv2.flip(crop, 1))]
+        base = max(16, bbox.width // 2)
+        for k in (1.3, 0.8):
+            r = bbox.expand(max(4, int(base * k)), w, h)
+            c = frame[r.y1 : r.y2, r.x1 : r.x2]
+            if c.size:
+                scores.append(self._predict_one(c))
+        return float(sum(scores) / len(scores))
 
     def prob_pair(self, before: np.ndarray, after: np.ndarray, bbox: BBox) -> float | None:
         """Mode « paire » : avant et après de la même région (mêmes dimensions d'image)."""

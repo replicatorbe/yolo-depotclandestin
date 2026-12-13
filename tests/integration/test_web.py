@@ -151,3 +151,36 @@ def test_review_mode_without_cameras(tmp_path):
     r = client.post(f"/deposits/{dep.id}/status", data={"status": "true_positive"}, follow_redirects=False)
     assert r.status_code == 303 and repo.get(dep.id).status == DepositStatus.TRUE_POSITIVE
     assert client.get("/api/health").status_code == 200
+
+
+def test_sort_by_confidence(tmp_path):
+    cfg = make_cfg(tmp_path)
+    repo = DepositRepository(cfg.db_path)
+    low = repo.add(
+        Deposit(
+            "cam1",
+            DepositStatus.TO_REVIEW,
+            NOW,
+            NOW,
+            [0.1, 0.1, 0.2, 0.2],
+            0.01,
+            NOW,
+            label="box",
+            label_confidence=0.2,
+        )
+    )
+    high = repo.add(
+        Deposit(
+            "cam1",
+            DepositStatus.TO_REVIEW,
+            NOW,
+            NOW,
+            [0.1, 0.1, 0.2, 0.2],
+            0.01,
+            NOW,
+            label="tire",
+            label_confidence=0.9,
+        )
+    )
+    text = TestClient(create_app(cfg, repo, {})).get("/?status=to_review&sort=confiance").text
+    assert text.index(f"#{high.id}") < text.index(f"#{low.id}")

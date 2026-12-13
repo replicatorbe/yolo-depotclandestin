@@ -21,6 +21,10 @@
         <option value="{{ key.value }}" {{ 'selected' if f_status == key.value }}>{{ lbl }}</option>
         {% endfor %}
       </select>
+      <select name="sort" onchange="this.form.submit()">
+        <option value="">Plus récents</option>
+        <option value="confiance" {{ 'selected' if f_sort == 'confiance' }}>Plus probables d'abord</option>
+      </select>
       <select name="camera" onchange="this.form.submit()">
         <option value="">Toutes les caméras</option>
         {% for cid, cname in camera_names.items() %}

@@ -291,6 +291,11 @@ def cmd_benchmark_model(args: argparse.Namespace) -> int:
     from depotwatch.model_benchmark import DetectorScorer, JudgeScorer, benchmark, report_text
 
     scorers = [DetectorScorer(p) for p in args.det or []] + [JudgeScorer(p) for p in args.judge or []]
+    scorers += [JudgeScorer(p, tta=True) for p in args.judge_tta or []]
+    if getattr(args, "openvocab", None):
+        from depotwatch.services.open_vocab import OpenVocabScorer
+
+        scorers += [OpenVocabScorer(p) for p in args.openvocab]
     if not scorers:
         print("indiquer au moins un modèle (--det ou --judge)")
         return 2
@@ -340,6 +345,68 @@ def cmd_timelapse_propose(args: argparse.Namespace) -> int:
             print(f"{i}/{len(frames)} images, {total} proposition(s)", flush=True)
     repo.close()
     print(f"{total} proposition(s) à valider : depotwatch review --data-dir {cfg.data_dir}")
+    return 0
+
+
+def cmd_calibrate(args: argparse.Namespace) -> int:
+    from depotwatch.model_benchmark import JudgeScorer, calibrate, load_index
+
+    rows = [r for r in load_index(Path(args.index), "test")]
+    scorer = JudgeScorer(args.judge, tta=args.tta)
+    items = [(r, cv2.imread(r["path"])) for r in rows]
+    items = [(r, c) for r, c in items if c is not None]
+    labels = [1 if r["label"] == "depot" else 0 for r, _ in items]
+    scores = [scorer.score(c) for _, c in items]
+    c = calibrate(labels, scores, args.precision, args.max_miss)
+    print(f"judge_accept: {c['accept']:.3f}   (précision {c['precision']:.1%}, rappel {c['recall']:.1%})")
+    print(
+        f"judge_reject: {c['reject']:.3f}   (dépôts sous ce seuil : {c['missed_below_reject']:.1%}, "
+        f"non-dépôts écartés : {c['negatives_rejected']:.1%})"
+    )
+    real = [(r, s) for (r, _), s in zip(items, scores, strict=True) if r["source"] == "reel"]
+    for r, s in real:
+        verdict = "confirmé" if s >= c["accept"] else ("écarté" if s < c["reject"] else "à vérifier")
+        ok = (r["label"] == "depot") == (verdict != "écarté") and not (r["label"] == "fond" and verdict == "confirmé")
+        print(f"  réel {r['label']:5s} {s:.3f} → {verdict}{'' if ok else '   ⚠'}  {Path(r['path']).name}")
+    if len(real) < 10:
+        print(f"attention : seulement {len(real)} cas réels ; le calibrage repose surtout sur le test composé")
+    return 0
+
+
+def cmd_mine_negatives(args: argparse.Namespace) -> int:
+    from depotwatch.datasets.regions import mine_hard_negatives
+    from depotwatch.model_benchmark import JudgeScorer
+
+    files = sorted(p for p in Path(args.images).iterdir() if p.suffix.lower() in (".jpg", ".png"))
+    if args.match:
+        files = [p for p in files if any(m in p.name for m in args.match.split(","))]
+    files = files[:: max(1, args.every)]
+    images = [img for img in (cv2.imread(str(p)) for p in files) if img is not None]
+    n = mine_hard_negatives(
+        images,
+        JudgeScorer(args.judge),
+        _zone_arg(args),
+        Path(args.regions),
+        Path(args.regions) / "index.csv",
+        per_image=args.per_image,
+        threshold=args.threshold,
+    )
+    print(f"{len(images)} images sans dépôt analysées : {n} piège(s) ajouté(s) à {args.regions}")
+    return 0
+
+
+def cmd_prelabel(args: argparse.Namespace) -> int:
+    from depotwatch.models.repository import DepositRepository
+    from depotwatch.services.open_vocab import OpenVocab, prelabel
+
+    cfg = _review_config(args)
+    repo = DepositRepository(cfg.db_path)
+    n = prelabel(repo, cfg.evidence_dir, OpenVocab(args.model))
+    repo.close()
+    print(
+        f"{n} proposition(s) pré-étiquetée(s) ; revue triée : depotwatch review --data-dir {cfg.data_dir} "
+        f"puis /?status=to_review&sort=confiance"
+    )
     return 0
 
 
@@ -432,9 +499,36 @@ def main(argv: list[str] | None = None) -> int:
     bm.add_argument("--index", default="datasets/regions/index.csv")
     bm.add_argument("--det", action="append", help="détecteur YOLO (répétable)")
     bm.add_argument("--judge", action="append", help="classifieur dépôt / pas dépôt (répétable)")
+    bm.add_argument("--judge-tta", action="append", help="juge avec moyenne sur variantes (répétable)")
+    bm.add_argument("--openvocab", action="append", help="modèle à vocabulaire ouvert (YOLOE / YOLO-World)")
     bm.add_argument("--split", default="test")
     bm.add_argument("--json")
     bm.set_defaults(func=cmd_benchmark_model)
+
+    pl = sub.add_parser("prelabel", help="pré-étiqueter les propositions (vocabulaire ouvert) pour trier la revue")
+    pl.add_argument("--data-dir", default="data-review")
+    pl.add_argument("--model", default="yoloe-26s-seg.pt", help="YOLOE ou YOLO-World")
+    pl.set_defaults(func=cmd_prelabel)
+
+    ca = sub.add_parser("calibrate", help="seuils du juge pour une précision cible")
+    ca.add_argument("--judge", required=True)
+    ca.add_argument("--index", default="datasets/regions/index.csv")
+    ca.add_argument("--precision", type=float, default=0.95)
+    ca.add_argument("--max-miss", type=float, default=0.02)
+    ca.add_argument("--tta", action="store_true")
+    ca.set_defaults(func=cmd_calibrate)
+
+    mn = sub.add_parser("mine-negatives", help="pièges : zones d'images sans dépôt notées haut par le juge")
+    mn.add_argument("images", help="dossier d'images SANS dépôt (période vérifiée propre)")
+    mn.add_argument("--judge", required=True)
+    mn.add_argument("--regions", default="datasets/regions")
+    mn.add_argument("--zone")
+    mn.add_argument("--camera")
+    mn.add_argument("--match", help="motifs de nom retenus, ex. 2026-11-27,2026-11-28")
+    mn.add_argument("--every", type=int, default=1)
+    mn.add_argument("--per-image", type=int, default=3)
+    mn.add_argument("--threshold", type=float, default=0.3)
+    mn.set_defaults(func=cmd_mine_negatives)
 
     args = p.parse_args(argv)
     _setup_logging(args.verbose)

@@ -56,11 +56,11 @@ class DetectorScorer:
 class JudgeScorer:
     kind = "juge"
 
-    def __init__(self, path: str, threshold: float = 0.5, device: str = "cpu"):
+    def __init__(self, path: str, threshold: float = 0.5, device: str = "cpu", tta: bool = False):
         from depotwatch.services.judge import Judge
 
-        self.name, self.threshold = Path(path).name, threshold
-        self.judge = Judge(path, device)
+        self.name, self.threshold = Path(path).name + (" +TTA" if tta else ""), threshold
+        self.judge = Judge(path, device, tta=tta)
 
     def score(self, crop: np.ndarray) -> float:
         return self.judge.prob_crop(crop)
@@ -181,3 +181,31 @@ def report_text(scores: list[ModelScore]) -> str:
     if w:
         lines.append(f"meilleur : {w.name} ({w.kind})")
     return "\n".join(lines)
+
+
+def calibrate(labels, scores, target_precision: float = 0.95, max_miss: float = 0.02) -> dict:
+    """Seuils du juge : `accept` = plus petit seuil atteignant la précision cible ;
+    `reject` = plus grand seuil sous lequel tombent au plus `max_miss` des dépôts."""
+    y, s = np.asarray(labels, int), np.asarray(scores, float)
+    accept, prec, rec = None, None, None
+    for t in np.unique(s):
+        p, r = _pr(y, (s >= t).astype(int))
+        if p is not None and p >= target_precision:
+            accept, prec, rec = float(t), p, r
+            break
+    if accept is None:  # précision cible inatteignable : seuil le plus exigeant
+        accept = float(s.max())
+        prec, rec = _pr(y, (s >= accept).astype(int))
+    pos = np.sort(s[y == 1])
+    reject = float(pos[int(np.floor(max_miss * len(pos)))]) if len(pos) else 0.0
+    reject = min(reject, accept)
+    missed = float((pos < reject).mean()) if len(pos) else 0.0
+    rejected_neg = float((s[y == 0] < reject).mean()) if (y == 0).any() else 0.0
+    return {
+        "accept": accept,
+        "reject": reject,
+        "precision": prec,
+        "recall": rec,
+        "missed_below_reject": missed,
+        "negatives_rejected": rejected_neg,
+    }

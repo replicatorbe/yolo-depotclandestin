@@ -81,11 +81,14 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict) -> FastAP
 
     # -- pages ----------------------------------------------------------------
     @app.get("/", dependencies=[Depends(auth)])
-    def index(request: Request, status: str | None = None, camera: str | None = None):
-        deposits = repo.list(limit=200, status=status or None, camera_id=camera or None)
+    def index(request: Request, status: str | None = None, camera: str | None = None, sort: str | None = None):
+        order = "confidence" if sort == "confiance" else "date"
+        deposits = repo.list(limit=200, status=status or None, camera_id=camera or None, order=order)
         statuses = [c.status() for c in cameras.values()]
         return templates.TemplateResponse(
-            request, "index.html", ctx(request, deposits=deposits, cameras=statuses, f_status=status, f_camera=camera)
+            request,
+            "index.html",
+            ctx(request, deposits=deposits, cameras=statuses, f_status=status, f_camera=camera, f_sort=sort),
         )
 
     @app.get("/deposits/{deposit_id}", dependencies=[Depends(auth)])

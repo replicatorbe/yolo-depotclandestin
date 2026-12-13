@@ -192,7 +192,9 @@ class DepositRepository:
             row = self._conn.execute("SELECT * FROM deposits WHERE id=?", (deposit_id,)).fetchone()
         return self._from_row(row) if row else None
 
-    def list(self, limit: int = 50, status: str | None = None, camera_id: str | None = None) -> list[Deposit]:
+    def list(
+        self, limit: int = 50, status: str | None = None, camera_id: str | None = None, order: str = "date"
+    ) -> list[Deposit]:
         sql, args = "SELECT * FROM deposits WHERE 1=1", []
         if status:
             sql += " AND status=?"
@@ -200,7 +202,10 @@ class DepositRepository:
         if camera_id:
             sql += " AND camera_id=?"
             args.append(camera_id)
-        sql += " ORDER BY confirmed_at DESC, id DESC LIMIT ?"
+        if order == "confidence":
+            sql += " ORDER BY label_confidence IS NULL, label_confidence DESC, id LIMIT ?"
+        else:
+            sql += " ORDER BY confirmed_at DESC, id DESC LIMIT ?"
         args.append(limit)
         with self._lock:
             rows = self._conn.execute(sql, args).fetchall()
