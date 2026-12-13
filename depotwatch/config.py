@@ -50,6 +50,8 @@ class RulesConfig(BaseModel):
     max_frame_gap_s: float = Field(30, gt=0, description="coupure du flux au-delà de laquelle on réapprend")
     degraded_seconds: float = Field(120, gt=0, description="durée d'image dégradée (buée, éblouissement) avant alerte")
     quality_learn_s: float = Field(120, ge=0, description="apprentissage de la qualité normale de l'image")
+    track_max_missing_s: float = Field(3, gt=0, description="absence tolérée d'un acteur suivi (occultation)")
+    link_window_s: float = Field(60, ge=0, description="délai max entre le départ de l'auteur et l'apparition")
     warmup_ignore_actors: bool = Field(False, description="apprendre la référence même si une personne est visible")
     actor_margin_ratio: float = Field(0.15, ge=0, le=1, description="élargissement de la zone pour les acteurs")
     buffer_minutes: float = Field(15, gt=0, le=120)

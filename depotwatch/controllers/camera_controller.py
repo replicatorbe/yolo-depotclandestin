@@ -23,6 +23,7 @@ from depotwatch.services.frame_buffer import FrameBuffer
 from depotwatch.services.notifier import Notifier
 from depotwatch.services.scene_monitor import SceneMonitor
 from depotwatch.services.snapshot import fetch_snapshot
+from depotwatch.services.tracker import Tracker, author_for
 from depotwatch.services.video_source import Frame, redact_url
 from depotwatch.views.renderer import render_deposit, render_live
 
@@ -37,6 +38,7 @@ def decide_status(
     judge_p: float | None = None,
     accept: float = 0.7,
     reject: float = 0.15,
+    linked: bool | None = None,
 ) -> DepositStatus | None:
     """Décision finale à partir de l'étiquette du détecteur et, s'il existe, de l'avis du juge.
 
@@ -53,7 +55,9 @@ def decide_status(
         return DepositStatus.CONFIRMED
     if judge_p < reject:
         return DepositStatus.TO_REVIEW if recognized else None
-    return DepositStatus.CONFIRMED if recognized else fallback
+    if recognized or linked:  # zone intermédiaire : un objet reconnu ou un passage au contact tranche
+        return DepositStatus.CONFIRMED
+    return fallback
 
 
 @dataclass(slots=True)
@@ -89,6 +93,7 @@ class CameraController:
         self.cfg = cfg
         self.verification = verification or VerificationConfig()
         self.judge = judge
+        self.tracker = Tracker(max_missing_s=cfg.rules.track_max_missing_s)
         self.judge_accept, self.judge_reject = judge_thresholds
         self.source = source
         self.detector = detector
@@ -183,6 +188,7 @@ class CameraController:
 
         detections = self.detector.detect(image)
         scaled = [Detection(d.label, d.confidence, self.monitor.to_analysis(d.bbox), d.kind) for d in detections]
+        self.tracker.update(scaled, ts)
         gray = self.monitor.preprocess(image)
         self._last_gray = gray
         result = self.engine.step(gray, ts, scaled)
@@ -238,8 +244,12 @@ class CameraController:
                 judge_p = self.judge.prob_pair(before_img, image, box_f)
             elif getattr(self.judge, "mode", "single") != "pair":
                 judge_p = self.judge.prob(image, box_f)
-        status = decide_status(label, self.verification.unrecognized, judge_p, self.judge_accept, self.judge_reject)
+        author = author_for(self.tracker, cand.bbox, cand.first_seen, self.rules.link_window_s)
+        status = decide_status(
+            label, self.verification.unrecognized, judge_p, self.judge_accept, self.judge_reject, author is not None
+        )
         checks = [ev.verification.summary()] if ev.verification else []
+        checks.append(f"auteur probable : {author.summary()}" if author else "aucun passage au contact de l'objet")
         checks.append(f"modèle : {label_fr(label)} {conf:.2f}" if label else "modèle : objet non reconnu")
         if hd is not None:
             checks.append("photo HD")
@@ -283,6 +293,7 @@ class CameraController:
             clip_path=self.store.save_clip(folder, clip, self.rules.buffer_fps),
             verification=summary,
             hd_path=self.store.save_jpeg(folder, "apres_hd.jpg", hd) if hd is not None else None,
+            author_path=self._save_author(folder, author),
         )
         self.repo.add(dep)
         assert dep.id is not None
@@ -299,6 +310,20 @@ class CameraController:
         )
         if self.notifier and status == DepositStatus.CONFIRMED:
             self.notifier.notify_async(dep, self.cfg.name)
+
+    def _save_author(self, folder, author) -> str | None:
+        """Meilleure image de l'auteur probable (preuve du dépôt, même conservation que les autres)."""
+        if author is None or self.monitor is None:
+            return None
+        shot = self.buffer.at_or_before(author.contact_ts)  # au moment du contact avec l'objet
+        if shot is None:
+            return None
+        img = cv2.imdecode(np.frombuffer(shot[1], np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            return None
+        b = self.monitor.to_frame(author.contact_box)
+        cv2.rectangle(img, (b.x1, b.y1), (b.x2, b.y2), (0, 165, 255), 3)
+        return self.store.save_jpeg(folder, "auteur.jpg", img)
 
     def _on_removed(self, dep_id: int, ts: datetime) -> None:
         dep = self.repo.get(dep_id)
