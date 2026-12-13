@@ -66,3 +66,8 @@ pre { background: #111827; color: #e5e7eb; padding: 10px 12px; border-radius: 6p
 .verdict-aucun { background: #eef2f6; color: var(--muted); }
 
 .banner-problem { background: #fee4e2; color: #b42318; padding: .6rem 1rem; font-weight: 600; border-bottom: 2px solid #b42318; }
+
+.thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: .8rem; }
+.thumbs figure { margin: 0; }
+.thumbs img { width: 100%; border-radius: 4px; }
+tr.selected { background: #eef4ff; }

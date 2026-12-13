@@ -52,7 +52,7 @@ def _inside(points, x: float, y: float) -> bool:
     return cv2.pointPolygonTest(poly, (x, y), False) >= 0
 
 
-def _strip(before: np.ndarray, after: np.ndarray, box: BBox, t_before: str, t_after: str) -> np.ndarray:
+def strip_before_after(before: np.ndarray, after: np.ndarray, box: BBox, t_before: str, t_after: str) -> np.ndarray:
     tiles = []
     for img, caption in ((before, t_before), (after, t_after)):
         h, w = img.shape[:2]
@@ -118,7 +118,7 @@ def run_crosscheck(
                     folder, "annotee.jpg", render_deposit(p.after, camera.zones, p.bbox, "manqué possible")
                 ),
                 timeline_path=store.save_jpeg(
-                    folder, "frise.jpg", _strip(p.before, p.after, p.bbox, "avant", f"après  {p.ts:%H:%M}")
+                    folder, "frise.jpg", strip_before_after(p.before, p.after, p.bbox, "avant", f"après  {p.ts:%H:%M}")
                 ),
                 note=f"{NOTE} du {day:%d/%m/%Y}",
                 verification=f"{NOTE} : non détecté en direct (apparu vers {p.ts:%H:%M}, enregistrements du VMS)",

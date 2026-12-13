@@ -192,6 +192,7 @@ class MilestoneConfig(BaseModel):
     username: str | None = None
     password: str | None = None
     devices: dict[str, dict[str, str]] = Field(default_factory=dict)  # caméra → {device, track}
+    config_path: str | None = None  # ConfigurationDataset.xml du serveur d'enregistrement (catalogue, lecture seule)
 
 
 class CrosscheckConfig(BaseModel):

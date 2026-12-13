@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Prospection{% endblock %}
+{% block content %}
+<h1>Prospection des sites</h1>
+<p class="muted">Objets abandonnés qui restent, trouvés en relisant les enregistrements du VMS (une image toutes les
+10 min ; personnes et véhicules exclus). Le classement aide à choisir les caméras à surveiller : regardez les
+vignettes avant de décider. Lancer : <code>depotwatch prospect --days 14</code>.</p>
+<table>
+  <tr><th>Caméra</th><th>Objets / jour</th><th>Objets</th><th>Jours</th><th>Images</th><th>Erreurs</th></tr>
+  {% for r in ranking %}
+  <tr{% if device == r.device_id %} class="selected"{% endif %}>
+    <td><a href="/prospection?device={{ r.device_id }}">{{ r.name }}</a></td>
+    <td><strong>{{ r.per_day if r.per_day is not none else '—' }}</strong></td>
+    <td>{{ r.proposals }}</td><td>{{ r.good_days }} / {{ r.days }}</td><td>{{ r.frames }}</td><td>{{ r.errors or '' }}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="6">Aucune prospection pour l'instant.</td></tr>
+  {% endfor %}
+</table>
+<h2>{% if device %}Objets — {{ names.get(device, device) }}{% else %}Derniers objets trouvés{% endif %}</h2>
+<div class="thumbs">
+  {% for f in findings %}
+  <figure><img loading="lazy" src="/prospection/thumb/{{ f.id }}" alt="objet">
+    <figcaption>{{ names.get(f.device_id, f.device_id) }} · {{ f.ts | dt }}</figcaption></figure>
+  {% else %}
+  <p>Aucun objet.</p>
+  {% endfor %}
+</div>
+{% endblock %}

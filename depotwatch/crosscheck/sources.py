@@ -25,8 +25,9 @@ from depotwatch.datasets.timelapse import load_frames
 
 log = logging.getLogger(__name__)
 EPOCH = datetime(1601, 1, 1, tzinfo=UTC)
-HEAD_BYTES = 1_400_000  # assez pour une image clé 4K en tête de bloc
+READ_STEPS = (1_000_000, 2_000_000, 3_500_000)  # image clé 4K : ~0,5 Mo la nuit, 1,5 à 2 Mo de jour
 BLOCK = re.compile(r"block(\d+)\.blk$")
+COLUMN = re.compile(r"<column>\s*<name>([0-9a-fA-F-]{36})</name>.*?<size>(\d+)</size>", re.S)
 TABLE_TS = re.compile(r"_LOCAL_(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})")
 
 
@@ -53,6 +54,9 @@ class LocalFS:
     def join(self, *parts: str) -> str:
         return os.path.join(*parts)
 
+    def list_blocks(self, folder: str) -> list[tuple[str, datetime | None]]:
+        return [(n, None) for n in os.listdir(folder)]  # en local, la date du fichier n'est pas fiable
+
 
 class SmbFS:
     """Partage SMB en lecture seule (smbprotocol). Les identifiants ne sont jamais journalisés."""
@@ -65,6 +69,20 @@ class SmbFS:
 
     def listdir(self, path: str) -> list[str]:
         return self._smb.listdir(path)
+
+    def list_blocks(self, folder: str) -> list[tuple[str, datetime | None]]:
+        """Blocs datés par la liste du dossier (date de création ≈ début du bloc + 3 s), sans les ouvrir."""
+        out = []
+        for e in self._smb.scandir(folder):
+            try:
+                # date tirée de la réponse de liste elle-même : e.stat() coûterait une requête par bloc (~80 ms)
+                out.append((e.name, e.smb_info.creation_time.astimezone()))
+            except (AttributeError, OSError, ValueError, OverflowError):
+                out.append((e.name, None))
+        return out
+
+    def read_all(self, path: str) -> bytes:
+        return self.read_head(path, 1 << 31)
 
     def read_head(self, path: str, n: int) -> bytes:
         with self._smb.open_file(path, mode="rb") as f:
@@ -90,6 +108,21 @@ def filetime(head: bytes) -> datetime | None:
     except (OverflowError, ValueError):
         return None
     return ts.astimezone() if 2000 <= ts.year <= 2100 else None
+
+
+def truncated(img: np.ndarray) -> bool:
+    """Image clé tronquée : ffmpeg prolonge la dernière ligne décodée en stries verticales jusqu'en bas.
+
+    Les colonnes varient d'une à l'autre mais plus du tout de haut en bas ; une image uniforme (brouillard)
+    ne varie dans aucun sens et n'est pas prise pour une image tronquée.
+    """
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32) if img.ndim == 3 else img.astype(np.float32)
+    band = g[int(g.shape[0] * 0.9) :]
+    if band.shape[0] < 3 or band.shape[1] < 3:
+        return False
+    vertical = float(np.mean(np.abs(np.diff(band, axis=0))))
+    horizontal = float(np.mean(np.abs(np.diff(band, axis=1))))
+    return vertical < 0.3 and horizontal > 1.0
 
 
 def first_frame(h264: bytes) -> np.ndarray | None:
@@ -123,8 +156,11 @@ def first_frame(h264: bytes) -> np.ndarray | None:
 
 
 class MilestoneFrames:
-    def __init__(self, root: str, device: str, track: str, step_s: float = 150, fs=None, max_width: int = 1280):
-        self.root, self.device, self.track, self.step_s = root, device, track, step_s
+    def __init__(self, root: str, device: str, track: str | None, step_s: float = 150, fs=None, max_width: int = 1280):
+        # track None ou « auto » : piste vidéo = la plus volumineuse du config.xml de chaque tranche horaire
+        self.root, self.device, self.step_s = root, device, step_s
+        self.track = None if track in (None, "", "auto") else track
+        self._auto_track: str | None = None
         self.fs = fs or LocalFS()
         self.max_width = max_width
 
@@ -140,34 +176,77 @@ class MilestoneFrames:
             return True
         return start - timedelta(hours=2) <= t_end <= end + timedelta(hours=3)
 
+    def _track_for(self, table_path: str) -> str | None:
+        if self.track:
+            return self.track
+        try:
+            xml = self.fs.read_head(self.fs.join(table_path, "config.xml"), 200_000).decode("utf-8", "replace")
+        except OSError:
+            return self._auto_track
+        cols = [(int(size), name) for name, size in COLUMN.findall(xml)]
+        if cols:
+            self._auto_track = max(cols)[1]
+        return self._auto_track
+
+    def _read_frame(self, path: str) -> tuple[datetime, np.ndarray] | None:
+        """En-tête et image clé complète du bloc : on lit davantage tant qu'elle est tronquée."""
+        for n in READ_STEPS:
+            try:
+                data = self.fs.read_head(path, n)
+            except OSError:
+                return None
+            ts = filetime(data)
+            if ts is None:
+                return None
+            img = first_frame(data[8:])
+            if img is not None and not truncated(img):
+                return ts, img
+            if len(data) < n:  # bloc entier déjà lu
+                return None
+        return None
+
     def frames(self, start: datetime, end: datetime) -> Iterator[tuple[datetime, np.ndarray]]:
         prefix = f"{self.device}_LOCAL_"
         tables = sorted(t for t in self.fs.listdir(self.root) if t.startswith(prefix) and self._overlaps(t, start, end))
         last: datetime | None = None
         for table in tables:
-            folder = self.fs.join(self.root, table, self.track)
+            track = self._track_for(self.fs.join(self.root, table))
+            if not track:
+                continue
+            folder = self.fs.join(self.root, table, track)
             try:
-                names = [n for n in self.fs.listdir(folder) if BLOCK.search(n)]
+                listing = (
+                    self.fs.list_blocks(folder)
+                    if hasattr(self.fs, "list_blocks")
+                    else [(n, None) for n in self.fs.listdir(folder)]
+                )
             except OSError as exc:
                 log.debug("table illisible %s : %s", table, type(exc).__name__)
                 continue
-            for name in sorted(names, key=lambda n: int(BLOCK.search(n).group(1))):
+            listing = sorted(
+                ((n, t) for n, t in listing if BLOCK.search(n)), key=lambda x: int(BLOCK.search(x[0]).group(1))
+            )
+            for name, approx in listing:
                 path = self.fs.join(folder, name)
-                try:
-                    head = self.fs.read_head(path, 8)
-                except OSError:
+                if approx is not None:  # datation par la liste : on n'ouvre que les blocs retenus
+                    if not start - timedelta(seconds=30) <= approx <= end + timedelta(seconds=30):
+                        continue
+                    if last is not None and (approx - last).total_seconds() < self.step_s - 30:
+                        continue
+                else:
+                    try:
+                        ts0 = filetime(self.fs.read_head(path, 8))
+                    except OSError:
+                        continue
+                    if ts0 is None or not start <= ts0 <= end:
+                        continue
+                    if last is not None and (ts0 - last).total_seconds() < self.step_s:
+                        continue
+                got = self._read_frame(path)
+                if got is None:
                     continue
-                ts = filetime(head)
-                if ts is None or not start <= ts <= end:
-                    continue
-                if last is not None and (ts - last).total_seconds() < self.step_s:
-                    continue
-                try:
-                    data = self.fs.read_head(path, HEAD_BYTES)
-                except OSError:
-                    continue
-                img = first_frame(data[8:])
-                if img is None:
+                ts, img = got
+                if not start <= ts <= end:
                     continue
                 h, w = img.shape[:2]
                 if w > self.max_width:
@@ -188,4 +267,4 @@ def build_source(cfg, camera_id: str):
     if m.root.startswith("\\\\"):  # chemin UNC \\serveur\\partage…
         server = m.root.lstrip("\\").split("\\")[0]
         fs = SmbFS(server, m.username, m.password)
-    return MilestoneFrames(m.root, dev["device"], dev["track"], cfg.step_s, fs)
+    return MilestoneFrames(m.root, dev["device"], dev.get("track"), cfg.step_s, fs)

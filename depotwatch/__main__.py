@@ -541,6 +541,78 @@ def cmd_crosscheck(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_milestone_cameras(args: argparse.Namespace) -> int:
+    from depotwatch.sites.catalog import camera_yaml, load_catalog
+
+    cfg = load_config(args.config)
+    cams = load_catalog(cfg.crosscheck.milestone)
+    if args.yaml:
+        hits = [c for c in cams if args.yaml in (c.device_id, c.name) or args.yaml.lower() in c.name.lower()]
+        if len(hits) != 1:
+            print(f"{len(hits)} caméra(s) correspondent à « {args.yaml} » : préciser (nom exact ou périphérique)")
+            for c in hits:
+                print(f"  {c.name}  ({c.device_id})")
+            return 1
+        print(camera_yaml(hits[0], args.id))
+        return 0
+    for c in cams:
+        if not args.all and (not c.enabled):
+            continue
+        flags = ("plaques " if c.lpr else "") + ("" if c.enabled else "désactivée")
+        print(f"{c.name:45.45} {c.host:22.22} {c.model[:32]:32} {c.device_id}  {flags}")
+    print(f"{len(cams)} caméra(s) au catalogue")
+    return 0
+
+
+def cmd_prospect(args: argparse.Namespace) -> int:
+    import re
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import date as _date
+    from datetime import timedelta as _td
+
+    from depotwatch.app import Application
+    from depotwatch.crosscheck.sources import LocalFS, MilestoneFrames, SmbFS
+    from depotwatch.sites.catalog import load_catalog
+    from depotwatch.sites.prospect import prospect_camera
+
+    cfg = load_config(args.config)
+    m = cfg.crosscheck.milestone
+    if not m.root:
+        print("crosscheck.milestone.root non renseigné (stockage des enregistrements)")
+        return 1
+    cams = [c for c in load_catalog(m) if c.enabled and (args.include_lpr or not c.lpr)]
+    if args.match:
+        rx = re.compile(args.match, re.IGNORECASE)
+        cams = [c for c in cams if rx.search(c.name) or rx.search(c.hardware)]
+    today = _date.today()
+    days = [today - _td(days=k) for k in range(args.days, 0, -1)]
+    fs = SmbFS(m.root.lstrip("\\").split("\\")[0], m.username, m.password) if m.root.startswith("\\\\") else LocalFS()
+    app = Application(cfg, sources={c.id: object() for c in cfg.cameras})
+    judge = app._judge_scorer()
+    out_dir = cfg.data_dir / "prospection"
+    print(f"prospection de {len(cams)} caméra(s) sur {len(days)} jour(s), une image toutes les {args.step:.0f} s")
+
+    def run(cam):
+        src = MilestoneFrames(m.root, cam.device_id, None, args.step, fs)  # piste vidéo détectée par tranche
+        r = prospect_camera(cam, days, src, app.detector, judge, app.repo, out_dir, args.step, args.judge_min)
+        print(
+            f"  {cam.name} : {r.frames} images, {r.proposals} objet(s)"
+            + (f", {r.skipped_days} jour(s) déjà faits" if r.skipped_days else "")
+            + (f", {r.errors} erreur(s)" if r.errors else ""),
+            flush=True,
+        )
+
+    with ThreadPoolExecutor(max(1, min(args.workers, 3))) as ex:  # le serveur SMB refuse au-delà de 3 lectures
+        list(ex.map(run, cams))
+    for r in app.repo.prospect_ranking()[:15]:
+        print(
+            f"{r['name']:45.45} {r['per_day'] if r['per_day'] is not None else '—':>6} objet(s)/jour "
+            f"({r['proposals']} sur {r['good_days']} jour(s))"
+        )
+    app.repo.close()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="depotwatch", description="Détection de dépôts clandestins")
     p.add_argument("-c", "--config", help="fichier YAML (défaut : config/config.yaml ou $DEPOTWATCH_CONFIG)")
@@ -657,6 +729,21 @@ def main(argv: list[str] | None = None) -> int:
     cl.add_argument("--days", type=float, default=7)
     cl.add_argument("--camera", help="caméra dont les départs servent au calage (défaut : la première)")
     cl.set_defaults(func=cmd_calibrate_plates)
+
+    mc = sub.add_parser("milestone-cameras", help="catalogue des caméras du VMS Milestone (lecture seule)")
+    mc.add_argument("--all", action="store_true", help="inclure les caméras désactivées")
+    mc.add_argument("--yaml", help="bloc de configuration pour cette caméra (nom ou périphérique)")
+    mc.add_argument("--id", help="identifiant de caméra à utiliser dans le bloc")
+    mc.set_defaults(func=cmd_milestone_cameras)
+
+    pr = sub.add_parser("prospect", help="classer les caméras du VMS selon les objets abandonnés enregistrés")
+    pr.add_argument("--days", type=int, default=14)
+    pr.add_argument("--match", help="motif sur le nom des caméras (expression régulière)")
+    pr.add_argument("--step", type=float, default=600, help="une image toutes les N secondes d'enregistrement")
+    pr.add_argument("--include-lpr", action="store_true", help="inclure les caméras de lecture de plaques")
+    pr.add_argument("--workers", type=int, default=3)
+    pr.add_argument("--judge-min", type=float, default=0.2, help="score minimal du juge (ombres, reflets écartés)")
+    pr.set_defaults(func=cmd_prospect)
 
     cc = sub.add_parser("crosscheck", help="contrôle croisé d'une journée (dépôts manqués en direct)")
     cc.add_argument("--date", required=True, help="AAAA-MM-JJ")

@@ -161,10 +161,23 @@ class Application:
             cam.stop()
         self.repo.close()
 
+    def purge_prospection(self) -> int:
+        """Vignettes de prospection : même conservation que les preuves (spec 016)."""
+        root = (self.cfg.data_dir / "prospection").resolve()
+        before = datetime.now().astimezone() - timedelta(days=self.cfg.retention_days)
+        n = 0
+        for rel in self.repo.purge_prospect(before):
+            path = (root / rel).resolve()
+            if path.is_relative_to(root):
+                path.unlink(missing_ok=True)
+                n += 1
+        return n
+
     def _retention_loop(self) -> None:
         while not self._stop.is_set():
             try:
                 purge(self.repo, self.store, self.cfg.retention_days)
+                self.purge_prospection()
             except Exception:  # noqa: BLE001
                 log.exception("purge en erreur")
             self._stop.wait(6 * 3600)

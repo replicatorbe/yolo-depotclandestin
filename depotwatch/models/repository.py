@@ -92,6 +92,23 @@ CREATE TABLE IF NOT EXISTS notifications (
     error TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_notifications_dep ON notifications(deposit_id);
+CREATE TABLE IF NOT EXISTS prospect_days (
+    device_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    day TEXT NOT NULL,
+    frames INTEGER NOT NULL,
+    proposals INTEGER NOT NULL,
+    error TEXT,
+    PRIMARY KEY (device_id, day)
+);
+CREATE TABLE IF NOT EXISTS prospect_findings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    bbox TEXT NOT NULL,
+    thumb_path TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_prospect_findings ON prospect_findings(device_id, ts);
 CREATE TABLE IF NOT EXISTS crosscheck_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     day TEXT NOT NULL,
@@ -365,6 +382,82 @@ class DepositRepository:
                 (deposit_id,),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    # -- prospection multi-sites (spec 016) ------------------------------------------------
+
+    def prospect_done(self, device_id: str, day: str) -> bool:
+        with self._lock:
+            return (
+                self._conn.execute(
+                    "SELECT 1 FROM prospect_days WHERE device_id=? AND day=? AND error IS NULL AND frames > 0",
+                    (device_id, day),
+                ).fetchone()
+                is not None
+            )
+
+    def add_prospect_day(
+        self, device_id: str, name: str, day: str, frames: int, proposals: int, error: str | None
+    ) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO prospect_days (device_id, name, day, frames, proposals, error)"
+                " VALUES (?,?,?,?,?,?)",
+                (device_id, name, day, frames, proposals, error),
+            )
+
+    def add_prospect_finding(self, device_id: str, ts, bbox: list[float], thumb_path: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO prospect_findings (device_id, ts, bbox, thumb_path) VALUES (?,?,?,?)",
+                (device_id, _iso(ts), json.dumps([round(v, 4) for v in bbox]), thumb_path),
+            )
+
+    def delete_prospect_findings(self, device_id: str, t1, t2) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "DELETE FROM prospect_findings WHERE device_id=? AND ts >= ? AND ts < ?",
+                (device_id, _iso(t1), _iso(t2)),
+            )
+
+    def prospect_ranking(self) -> list[dict]:
+        """Caméras classées par objets par jour (jours d'au moins 24 images seulement)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT device_id, MAX(name) AS name, COUNT(*) AS days,"
+                " SUM(CASE WHEN frames >= 24 THEN 1 ELSE 0 END) AS good_days, SUM(frames) AS frames,"
+                " SUM(proposals) AS proposals, SUM(CASE WHEN error IS NOT NULL THEN 1 ELSE 0 END) AS errors"
+                " FROM prospect_days GROUP BY device_id"
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["per_day"] = round(d["proposals"] / d["good_days"], 2) if d["good_days"] else None
+            out.append(d)
+        return sorted(out, key=lambda d: (d["per_day"] is None, -(d["per_day"] or 0), d["name"]))
+
+    def prospect_findings_for(self, device_id: str | None = None, limit: int = 500) -> list[dict]:
+        sql = "SELECT id, device_id, ts, bbox, thumb_path FROM prospect_findings"
+        args: tuple = ()
+        if device_id:
+            sql += " WHERE device_id=?"
+            args = (device_id,)
+        with self._lock:
+            rows = self._conn.execute(sql + " ORDER BY ts DESC LIMIT ?", (*args, limit)).fetchall()
+        return [{**dict(r), "ts": _dt(r["ts"])} for r in rows]
+
+    def prospect_finding(self, finding_id: int) -> dict | None:
+        with self._lock:
+            r = self._conn.execute("SELECT * FROM prospect_findings WHERE id=?", (finding_id,)).fetchone()
+        return dict(r) if r else None
+
+    def purge_prospect(self, before) -> list[str]:
+        """Supprime les objets de prospection plus anciens que `before` ; renvoie les vignettes à effacer."""
+        with self._lock, self._conn:
+            rows = self._conn.execute(
+                "SELECT thumb_path FROM prospect_findings WHERE ts < ?", (_iso(before),)
+            ).fetchall()
+            self._conn.execute("DELETE FROM prospect_findings WHERE ts < ?", (_iso(before),))
+        return [r[0] for r in rows]
 
     # -- contrôle croisé (spec 014) ----------------------------------------------------------
 

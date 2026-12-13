@@ -109,6 +109,23 @@ uv run depotwatch replay cam1 video.mp4 # rejoue une vidéo (réglages, essais)
 Vérification (`verification`) : `match_similarity` (0,75), `ghost_ratio` (1,5), `history_minutes` (30),
 `unrecognized` (`review` | `alert` | `ignore`). Chaque dépôt garde le résumé de sa vérification dans sa fiche.
 
+## Plusieurs sites : catalogue et prospection
+
+Pour choisir les caméras à surveiller sur une mesure plutôt qu'à l'œil :
+
+- `depotwatch milestone-cameras` liste les caméras du VMS (nom, adresse, modèle) à partir de la copie de
+  configuration du serveur d'enregistrement (`crosscheck.milestone.config_path`, lecture seule, en mémoire ;
+  aucun mot de passe n'est lu).
+- `depotwatch prospect --days 14 [--match motif]` relit une image toutes les 10 min des N derniers jours de
+  chaque caméra (caméras de plaques exclues) et compte les objets abandonnés qui restent. La page
+  **Prospection** classe les caméras (objets par jour) avec une vignette avant/après par objet. Les jours déjà
+  faits ne sont pas relus ; les vignettes suivent la conservation des preuves.
+- `depotwatch milestone-cameras --yaml "<nom>" --id <id>` produit le bloc de configuration de la caméra
+  retenue (flux, zone image entière à affiner avec `calibrate`, contrôle croisé), à coller dans `config.yaml`.
+
+La piste vidéo de chaque tranche d'enregistrement est détectée automatiquement (`track: auto`), les blocs sont
+datés par la liste du dossier (sans les ouvrir) et une image clé tronquée est relue plus largement.
+
 ## Supervision (pannes)
 
 Le service surveille ce qui le rendrait aveugle : **caméra injoignable** (aucune image depuis

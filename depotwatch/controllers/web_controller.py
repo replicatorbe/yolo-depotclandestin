@@ -187,6 +187,30 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict, superviso
             )
         return {"plates": out}
 
+    @app.get("/prospection", dependencies=[Depends(auth)])
+    def prospection_page(request: Request, device: str | None = None):
+        ranking = repo.prospect_ranking()
+        findings = repo.prospect_findings_for(device, limit=200)
+        names = {r["device_id"]: r["name"] for r in ranking}
+        return templates.TemplateResponse(
+            request, "prospection.html", ctx(request, ranking=ranking, findings=findings, names=names, device=device)
+        )
+
+    @app.get("/prospection/thumb/{finding_id}", dependencies=[Depends(auth)])
+    def prospection_thumb(finding_id: int):
+        f = repo.prospect_finding(finding_id)
+        if f is None:
+            raise HTTPException(status_code=404)
+        root = (cfg.data_dir / "prospection").resolve()
+        path = (root / f["thumb_path"]).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            raise HTTPException(status_code=404)
+        return FileResponse(path, media_type="image/jpeg")
+
+    @app.get("/api/prospection", dependencies=[Depends(auth)])
+    def api_prospection():
+        return {"ranking": repo.prospect_ranking()}
+
     @app.get("/controle", dependencies=[Depends(auth)])
     def crosscheck_page(request: Request):
         return templates.TemplateResponse(

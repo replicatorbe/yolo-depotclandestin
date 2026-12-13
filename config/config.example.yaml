@@ -81,7 +81,8 @@ crosscheck:                   # contrôle croisé nocturne : dépôts manqués e
     root: null                # chemin UNC du stockage, ex. \\\\serveur\\E$\\MediaDatabase\\<stockage>
     username: "${MILESTONE_USER}"
     password: "${MILESTONE_PASSWORD}"
-    devices: {}               # cam1: {device: <GUID du périphérique>, track: <GUID de la piste vidéo>}
+    devices: {}               # cam1: {device: <GUID du périphérique>, track: auto}
+    config_path: null         # ConfigurationDataset.xml du serveur d'enregistrement (catalogue, prospection)
 
 cameras:
   - id: cam1
