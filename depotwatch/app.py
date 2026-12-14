@@ -173,11 +173,38 @@ class Application:
                 n += 1
         return n
 
+    def calibrate_plates(self, days: float = 3) -> dict:
+        """Calage par côté de sortie de chaque caméra (spec 017), mesuré sur les derniers jours et enregistré."""
+        from depotwatch.services.plate_calibration import calibrate_sides
+
+        if not self.cfg.plates.enabled:
+            return {}
+        now = datetime.now().astimezone()
+        since = now - timedelta(days=days)
+        reads = self.repo.plates_between(since, now)
+        out = {}
+        for cam in self.cfg.cameras:
+            cals = calibrate_sides(self.repo.departures_detail(since, now, cam.id), reads)
+            if cals:
+                self.repo.save_plate_calibration(cam.id, cals, now)
+                out[cam.id] = cals
+                log.info(
+                    "calage plaques %s : %s",
+                    cam.id,
+                    ", ".join(
+                        f"{c.side} {'calé' if c.ok else 'non calé'} ({c.offset_s:+.1f} ± {c.half_window_s:.1f} s, "
+                        f"lu à {round(c.coverage * 100)} %)"
+                        for c in cals.values()
+                    ),
+                )
+        return out
+
     def _retention_loop(self) -> None:
         while not self._stop.is_set():
             try:
                 purge(self.repo, self.store, self.cfg.retention_days)
                 self.purge_prospection()
+                self.calibrate_plates()
             except Exception:  # noqa: BLE001
                 log.exception("purge en erreur")
             self._stop.wait(6 * 3600)

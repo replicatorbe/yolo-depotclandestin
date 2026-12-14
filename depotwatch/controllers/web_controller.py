@@ -127,7 +127,11 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict, superviso
     @app.get("/deposits/{deposit_id}", dependencies=[Depends(auth)])
     def deposit_page(request: Request, deposit_id: int, credentials: HTTPBasicCredentials | None = Depends(security)):
         dep = get_deposit(deposit_id)
-        plates = repo.deposit_plates(deposit_id)
+        feedback = repo.plate_feedback(deposit_id)
+        plates = [] if dep.plate_verdict == "rejeté" else repo.deposit_plates(deposit_id)
+        plates = [p for p in plates if feedback.get(p["read"].id) != "wrong"]  # rejetées par un agent : masquées
+        if dep.plate_verdict == "confirmé":
+            plates = [p for p in plates if feedback.get(p["read"].id) == "ok"]
         if plates:  # consultation d'une donnée de plaque : toujours tracée (qui, quand, quel dépôt)
             user = credentials.username if credentials and credentials.username else "local"
             repo.log_plate_access(deposit_id, user, datetime.now().astimezone())
@@ -139,9 +143,39 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict, superviso
                 d=dep,
                 notifications=repo.notifications(deposit_id),
                 plates=plates,
+                plate_linked=dep.plate_verdict is not None,
+                plate_stats=repo.plate_feedback_stats(),
                 plate_accesses=repo.plate_accesses(deposit_id) if plates else [],
             ),
         )
+
+    @app.post("/deposits/{deposit_id}/plates/feedback", dependencies=[Depends(auth)])
+    def plate_feedback_form(
+        deposit_id: int,
+        verdict: str = Form(...),
+        plate_id: int | None = Form(None),
+        credentials: HTTPBasicCredentials | None = Depends(security),
+    ):
+        """Avis de l'agent sur une plaque (bonne / mauvaise) ou « aucune de ces plaques » ; tracé (qui, quand)."""
+        if verdict not in ("ok", "wrong", "none") or (verdict != "none" and plate_id is None):
+            raise HTTPException(400, "avis invalide")
+        dep = get_deposit(deposit_id)
+        linked = {p["read"].id for p in repo.deposit_plates(deposit_id)}
+        if plate_id is not None and plate_id not in linked:
+            raise HTTPException(404, "plaque non liée à ce dépôt")
+        user = credentials.username if credentials and credentials.username else "local"
+        repo.add_plate_feedback(
+            deposit_id, plate_id if verdict != "none" else None, verdict, user, datetime.now().astimezone()
+        )
+        fb = repo.plate_feedback(deposit_id)
+        if verdict == "ok":
+            dep.plate_verdict = "confirmé"
+        elif verdict == "none" or all(fb.get(i) == "wrong" for i in linked):
+            dep.plate_verdict = "rejeté"
+        elif dep.plate_verdict in ("identifié", "probable", "confirmé"):
+            dep.plate_verdict = "incertain"  # la plaque retenue était fausse : les autres ne sont que des lectures
+        repo.update(dep)
+        return RedirectResponse(f"/deposits/{deposit_id}", status_code=303)
 
     @app.post("/deposits/{deposit_id}/status", dependencies=[Depends(auth)])
     def deposit_status_form(deposit_id: int, status: str = Form(...), note: str | None = Form(None)):

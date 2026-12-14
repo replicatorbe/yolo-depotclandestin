@@ -100,3 +100,40 @@ scenarios:
     reads:
       - {t: 133, text: 1TTT014, direction: 2}
     expect: {verdict: aucun}
+
+  # --- spec 017 : calage par côté de sortie (fenêtre étroite) ---
+  - name: cas réel — voiture garée sortie à gauche, non lue ; deux voitures suivantes lues après
+    visit: {arrival: 0, departure: 144, label: car, side: gauche}
+    side_cal: {side: gauche, direction: 3, offset_s: -1.2, half_window_s: 1.5, coverage: 0.58}
+    departures: [[144, gauche], [154, gauche], [100, droite]]
+    reads:
+      - {t: 89, text: 1BBB002, direction: 2}
+      - {t: 153, text: 1CCC003, direction: 3}
+      - {t: 176, text: 1DDD004, direction: 3}
+    expect: {verdict: aucun}
+
+  - name: calé — une seule lecture dans la fenêtre, personne d'autre ne sort
+    visit: {arrival: 0, departure: 120, label: car, side: droite}
+    side_cal: {side: droite, direction: 2, offset_s: -8, half_window_s: 3}
+    departures: [[120, droite], [150, gauche]]
+    reads:
+      - {t: 112, text: 1AAA001, direction: 2}
+      - {t: 149, text: 1EEE005, direction: 3}
+    expect: {verdict: probable, plate: 1AAA001}
+
+  - name: calé — deux voitures sortent du même côté à 2 s d'écart
+    visit: {arrival: 0, departure: 120, label: car, side: droite}
+    side_cal: {side: droite, direction: 2, offset_s: -8, half_window_s: 3}
+    departures: [[120, droite], [122, droite]]
+    reads:
+      - {t: 113, text: 1FFF006, direction: 2}
+    expect: {verdict: incertain}
+
+  - name: côté non calé — aller-retour pourtant parfait
+    visit: {arrival: 0, departure: 120, label: car, side: bas}
+    side_cal: {side: bas, direction: 2, offset_s: -8, half_window_s: 3, ok: false, reason: peu de départs}
+    departures: [[120, bas]]
+    reads:
+      - {t: -10, text: 1AAA001, direction: 3}
+      - {t: 133, text: 1AAA001, direction: 2}
+    expect: {verdict: incertain}

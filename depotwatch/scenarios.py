@@ -32,7 +32,11 @@ def run_scenarios(path: Path) -> dict:
         visit = None
         if v:
             visit = VehicleVisit(
-                _at(v["arrival"]), _at(v["departure"]), v.get("label"), tuple(v["color"]) if v.get("color") else None
+                _at(v["arrival"]),
+                _at(v["departure"]),
+                v.get("label"),
+                tuple(v["color"]) if v.get("color") else None,
+                v.get("side"),
             )
         reads, infos = [], {}
         for i, r in enumerate(sc.get("reads", [])):
@@ -51,10 +55,22 @@ def run_scenarios(path: Path) -> dict:
                 )
             )
             infos[car] = ReadInfo(r.get("label"), tuple(r["color"]) if r.get("color") else None)
-        verdict = match_vehicle(visit, reads, [_at(d) for d in sc.get("departures", [])], cfg, infos)
+        deps = [(_at(d[0]), d[1]) if isinstance(d, list) else _at(d) for d in sc.get("departures", [])]
+        side_cal = None
+        if sc.get("side_cal"):  # calage du côté de sortie (spec 017)
+            from depotwatch.services.plate_calibration import SideCalibration
+
+            c = sc["side_cal"]
+            side_cal = SideCalibration(
+                c.get("side", "?"), c.get("direction"), c["offset_s"], c["half_window_s"],
+                c.get("coverage", 0.6), c.get("noise", 0.02), c.get("departures", 300), c.get("ok", True),
+                c.get("reason", ""),
+            )  # fmt: skip
+        verdict = match_vehicle(visit, reads, deps, cfg, infos, side_cal=side_cal)
         exp = sc["expect"]
         plate = verdict.best.read.text if verdict.best else None
-        wrong = verdict.level == "identifié" and (exp.get("plate") is None or plate != str(exp["plate"]))
+        # mauvaise plaque présentée comme attribution (identifié ou probable) : l'erreur à ne jamais commettre
+        wrong = verdict.level in ("identifié", "probable") and (exp.get("plate") is None or plate != str(exp["plate"]))
         ok = verdict.level == exp["verdict"] and (exp.get("plate") is None or plate == str(exp["plate"]))
         report["total"] += 1
         report["ok"] += ok

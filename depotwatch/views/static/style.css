@@ -71,3 +71,6 @@ pre { background: #111827; color: #e5e7eb; padding: 10px 12px; border-radius: 6p
 .thumbs figure { margin: 0; }
 .thumbs img { width: 100%; border-radius: 4px; }
 tr.selected { background: #eef4ff; }
+form.inline { display: inline-flex; gap: .3rem; margin: 0; }
+form.inline .btn { padding: .15rem .5rem; font-size: .85rem; }
+details > summary { cursor: pointer; color: #a15c00; margin: .4rem 0; }

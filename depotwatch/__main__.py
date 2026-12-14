@@ -467,39 +467,33 @@ def cmd_check_plates(args: argparse.Namespace) -> int:
 
 
 def cmd_calibrate_plates(args: argparse.Namespace) -> int:
+    """Calage par côté de sortie (spec 017) : sens, délai, fenêtre, couverture ; enregistré avec --save."""
     from datetime import timedelta
 
     from depotwatch.models.repository import DepositRepository
-    from depotwatch.services.plates import calibrate_offset
+    from depotwatch.services.plate_calibration import calibrate_sides
 
     cfg = load_config(args.config)
     repo = DepositRepository(cfg.db_path)
     now = datetime.now().astimezone()
     since = now - timedelta(days=args.days)
-    camera = args.camera or cfg.cameras[0].id  # une seule caméra : un même véhicule vu deux fois fausserait le calage
-    deps, arrivals = repo.departures_between(since, now, camera), repo.arrivals_between(since, now)
-    reads = repo.plates_between(since, now)
+    camera = args.camera or cfg.cameras[0].id
+    cals = calibrate_sides(repo.departures_detail(since, now, camera), repo.plates_between(since, now))
+    if not cals:
+        print("aucune lecture de plaque sur la période")
+        repo.close()
+        return 1
+    print(f"{'côté':8} {'calé':5} {'sens':>4} {'délai':>7} {'fenêtre':>8} {'lus':>5} {'bruit':>6} {'départs':>8}")
+    for c in cals.values():
+        print(
+            f"{c.side:8} {'oui' if c.ok else 'non':5} {c.direction if c.direction is not None else '—':>4} "
+            f"{c.offset_s:+6.1f}s {f'±{c.half_window_s:.1f} s':>8} {round(c.coverage * 100):>4}% "
+            f"{round(c.noise * 100):>5}% {c.departures:>8}" + (f"  ({c.reason})" if c.reason else "")
+        )
+    if args.save:
+        repo.save_plate_calibration(camera, cals, now)
+        print("calage enregistré (recalculé aussi toutes les 6 h par le service)")
     repo.close()
-    cal = calibrate_offset(deps, reads)
-    cal_in = calibrate_offset(arrivals, reads, lo=-120, hi=30)
-    print(
-        f"{len(deps)} départ(s), {len(arrivals)} arrivée(s), {len(reads)} lecture(s) ; "
-        f"{cal['matches']} correspondance(s) au départ, {cal_in['matches']} à l'arrivée"
-    )
-    if cal["offset_s"] is None:
-        print(f"pas assez de données au départ : garder offset_s = {cfg.plates.offset_s}")
-        return 0
-    lines = [
-        "plates:",
-        f"  offset_s: {cal['offset_s']:.1f}",
-        f"  tolerance_s: {cal['tolerance_s']:.1f}",
-        f"  direction: {cal['direction']}",
-    ]
-    if cal_in["offset_s"] is not None:
-        lines.append(f"  arrival_offset_s: {cal_in['offset_s']:.1f}")
-    else:
-        lines.append("  # arrival_offset_s : pas assez de données (fenêtre par défaut −120 à +15 s)")
-    print("\n".join(lines))
     return 0
 
 
@@ -783,6 +777,7 @@ def main(argv: list[str] | None = None) -> int:
     cl = sub.add_parser("calibrate-plates", help="délai et sens entre départ des véhicules et lecture de plaque")
     cl.add_argument("--days", type=float, default=7)
     cl.add_argument("--camera", help="caméra dont les départs servent au calage (défaut : la première)")
+    cl.add_argument("--save", action="store_true", help="enregistrer le calage (utilisé pour les dépôts)")
     cl.set_defaults(func=cmd_calibrate_plates)
 
     mc = sub.add_parser("milestone-cameras", help="catalogue des caméras du VMS Milestone (lecture seule)")

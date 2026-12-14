@@ -136,7 +136,7 @@ def match_vehicle(
     if not cands:
         why = "aucune lecture de plaque au départ du véhicule"
         if calibrated:
-            why += f" (ce côté est lu pour {round(side_cal.coverage * 100)} % des véhicules)"
+            why += f" ; ce côté est lu pour {round(side_cal.coverage * 100)} % des véhicules"
         return Verdict("aucun", None, [], why)
     # autres véhicules sortis du même côté au même moment : leurs plaques tombent dans la même fenêtre
     competing = [

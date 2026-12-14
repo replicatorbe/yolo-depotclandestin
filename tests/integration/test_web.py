@@ -232,3 +232,37 @@ def test_live_plates_view_only_when_enabled_and_logged(tmp_path):
     assert data["plates"][0]["text"] == "1LIV001" and data["plates"][0]["plate_url"] == "/evidence/plates/x_lp.jpg"
     assert len(repo.plate_accesses(0)) >= 1  # vue temps réel consignée (dépôt 0)
     repo.close()
+
+
+def test_uncertain_plates_are_folded_and_agent_feedback_rejects_a_plate(tmp_path):
+    """Spec 017 : « incertain » = lectures non attribuées, repliées ; l'agent rejette une plaque, elle disparaît."""
+    from depotwatch.services.plates import PlateRead
+
+    cfg = make_cfg(tmp_path)
+    repo = DepositRepository(cfg.db_path)
+    dep = repo.add(Deposit("cam1", DepositStatus.TRUE_POSITIVE, NOW, NOW, [0.1, 0.1, 0.2, 0.2], 0.01, NOW))
+    p1 = repo.add_plate(PlateRead("anpr", "1", NOW, "1TST001", "BEL", 3, 0.8, None, None))
+    p2 = repo.add_plate(PlateRead("anpr", "2", NOW, "1TST002", "BEL", 3, 0.8, None, None))
+    dep.plate_verdict = "incertain"
+    repo.update(dep)
+    repo.link_plates(dep.id, [(p1, 1, 1.2, 9.0, "départ", {}), (p2, 2, 0.8, 32.0, "départ", {})])
+    client = TestClient(create_app(cfg, repo, {}))
+    page = client.get(f"/deposits/{dep.id}").text
+    assert "non attribuées" in page and "<details" in page and "Aucune plaque retenue" in page
+
+    r = client.post(f"/deposits/{dep.id}/plates/feedback", data={"plate_id": str(p1), "verdict": "wrong"})
+    assert r.status_code in (200, 303)
+    page = client.get(f"/deposits/{dep.id}").text
+    assert "1TST001" not in page and "1TST002" in page
+    client.post(f"/deposits/{dep.id}/plates/feedback", data={"verdict": "none"})
+    assert repo.get(dep.id).plate_verdict == "rejeté"
+    assert "1TST002" not in client.get(f"/deposits/{dep.id}").text
+    assert repo.plate_feedback_stats()["wrong"] == 1 and repo.plate_feedback_stats()["none"] == 1
+
+    dep.plate_verdict = "probable"
+    repo.update(dep)
+    p3 = repo.add_plate(PlateRead("anpr", "3", NOW, "1TST003", "BEL", 3, 0.8, None, None))
+    repo.link_plates(dep.id, [(p3, 1, 3.0, -1.0, "départ", {})])
+    client.post(f"/deposits/{dep.id}/plates/feedback", data={"plate_id": str(p3), "verdict": "ok"})
+    assert repo.get(dep.id).plate_verdict == "confirmé"
+    assert "Confirmée par un agent" in client.get(f"/deposits/{dep.id}").text

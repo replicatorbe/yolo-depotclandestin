@@ -41,15 +41,25 @@
       <dt>Surface</dt><dd>{{ (d.area_ratio * 100) | round(2) }} % de la zone</dd>
       {% if d.verification %}<dt>Vérification</dt><dd>{{ d.verification }}</dd>{% endif %}
     </dl>
-    {% if plates %}
+    {% if plate_linked %}
     <h3>Véhicule (caméra de plaques)</h3>
-    {% set verdicts = {"identifié": "Identifié — indices concordants", "probable": "Probable — à confirmer avec la vidéo",
-                       "incertain": "Incertain — plusieurs candidats, l'agent tranche", "aucun": "Aucun véhicule identifiable"} %}
+    {% set verdicts = {"identifié": "Identifié — aller-retour de la même plaque, indices concordants",
+                       "probable": "Probable — une seule lecture au départ, à confirmer avec la vidéo",
+                       "confirmé": "Confirmée par un agent",
+                       "incertain": "Aucune plaque retenue — indices insuffisants",
+                       "rejeté": "Aucune plaque retenue — rejetée par un agent",
+                       "aucun": "Aucune plaque retenue — véhicule non lu par la caméra de plaques"} %}
     <p><span class="pill verdict-{{ d.plate_verdict or 'aucun' }}">{{ verdicts.get(d.plate_verdict, d.plate_verdict or "—") }}</span></p>
+    {% if plates %}
+    {% set attributed = d.plate_verdict in ("identifié", "probable", "confirmé") %}
+    {% if not attributed %}
+    <details><summary>Lectures proches, non attribuées ({{ plates | length }}) — aucune n'est retenue, ne pas s'en servir sans vidéo</summary>
+    {% else %}
     <p class="muted">Piste à confirmer par un agent autorisé, à partir de la vidéo du VMS. Consultation enregistrée.
       ✓ indice concordant · ✗ contraire · ≈ à un caractère près · — sans information.</p>
+    {% endif %}
     <table>
-      <tr><th>#</th><th>Plaque</th><th>Lue au départ</th><th>Écart</th><th>Aller-retour</th><th>Ordre</th><th>Type</th><th>Couleur</th><th>Confiance</th><th>Véhicule (plaques)</th></tr>
+      <tr><th>#</th><th>Plaque</th><th>Lue</th><th>Écart</th><th>Aller-retour</th><th>Ordre</th><th>Type</th><th>Couleur</th><th>Confiance</th><th>Véhicule (plaques)</th><th>Avis</th></tr>
       {% for c in plates %}
       {% set e = c.evidence or {} %}
       <tr>
@@ -60,14 +70,23 @@
         <td>{{ '%.2f' % c.read.confidence if c.read.confidence is not none else '—' }}</td>
         <td>{% if c.read.vehicle_path %}<a href="/evidence/{{ c.read.vehicle_path }}"><img src="/evidence/{{ c.read.vehicle_path }}" style="height:60px"></a>{% endif %}
             {% if c.read.plate_path %}<a href="/evidence/{{ c.read.plate_path }}"><img src="/evidence/{{ c.read.plate_path }}" style="height:24px"></a>{% endif %}</td>
+        <td><form method="post" action="/deposits/{{ d.id }}/plates/feedback" class="inline">
+          <input type="hidden" name="plate_id" value="{{ c.read.id }}">
+          <button name="verdict" value="ok" class="btn ok" title="c'est bien le véhicule du dépôt">Bonne</button>
+          <button name="verdict" value="wrong" class="btn ko" title="ce n'est pas le véhicule du dépôt">Mauvaise</button>
+        </form></td>
       </tr>
       {% endfor %}
     </table>
+    <form method="post" action="/deposits/{{ d.id }}/plates/feedback"><button name="verdict" value="none" class="btn">Aucune de ces plaques</button></form>
+    {% if not attributed %}</details>{% endif %}
+    {% endif %}
     {% if d.author_path %}
     <p>À comparer avec le véhicule vu au contact du dépôt (caméra des bulles) :</p>
     <a href="/evidence/{{ d.author_path }}"><img src="/evidence/{{ d.author_path }}" style="max-width:480px"></a>
     {% endif %}
-    <p class="muted">{{ plate_accesses | length }} consultation(s) enregistrée(s).</p>
+    <p class="muted">Fiabilité mesurée par les agents : {{ plate_stats.ok }} plaque(s) confirmée(s), {{ plate_stats.wrong + plate_stats.none }} rejet(s).
+      {{ plate_accesses | length }} consultation(s) enregistrée(s).</p>
     {% endif %}
     {% if notifications %}
     <h3>Notifications</h3>
