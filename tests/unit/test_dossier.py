@@ -41,7 +41,8 @@ def setup(tmp_path):
                 T0, visit_start=T0 - timedelta(minutes=2), visit_end=T0, label="appliance", label_confidence=0.89,
                 before_path=f"{FOLDER}/avant.jpg", after_path=f"{FOLDER}/apres.jpg",
                 annotated_path=f"{FOLDER}/annotee.jpg", author_path=f"{FOLDER}/auteur.jpg",
-                timeline_path=f"{FOLDER}/frise.jpg", visit_path=f"{FOLDER}/passage.jpg", clip_path=f"{FOLDER}/sequence.mp4",
+                timeline_path=f"{FOLDER}/frise.jpg", visit_path=f"{FOLDER}/passage.jpg",
+                clip_path=f"{FOLDER}/sequence.mp4",
                 note="frigo au pied des bulles",
                 plate_verdict="incertain", verification="auteur probable : personne")
     )  # fmt: skip
