@@ -34,3 +34,7 @@ build/
 /data-review*/
 /mobileclip*.ts
 /*.ts
+
+# paquets de migration et sauvegardes (données personnelles, secrets éventuels)
+depotwatch-migration-*.tar.gz
+depotwatch-backup-*.tar.gz

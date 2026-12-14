@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 import time
 from datetime import datetime
@@ -719,6 +720,103 @@ def cmd_prospect(args: argparse.Namespace) -> int:
     return 0
 
 
+def _config_path(args: argparse.Namespace) -> Path:
+    return Path(args.config or os.environ.get("DEPOTWATCH_CONFIG", "config/config.yaml"))
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    """Diagnostic de l'installation (spec 021) : à lancer avec le compte du service sur le serveur."""
+    from depotwatch.services.doctor import ECHEC, OK, Check, Probes, format_checks, run_checks
+
+    try:
+        cfg = load_config(args.config)
+    except Exception as e:  # noqa: BLE001 - YAML, variable manquante, validation : message seul, jamais le contenu
+        print(f"[  ÉCHEC  ] configuration  {type(e).__name__} : {str(e).splitlines()[0][:200]}")
+        return 1
+    extra = [Check("configuration", OK, str(_config_path(args)))]
+    if args.deep:
+        extra += _deep_checks(cfg)
+    checks = run_checks(cfg, Probes(extra=extra))
+    print(format_checks(checks))
+    return 1 if any(c.status == ECHEC for c in checks) else 0
+
+
+def _deep_checks(cfg) -> list:
+    """Vérifications avec authentification : une image de chaque caméra, liste du stockage Milestone."""
+    from depotwatch.services.doctor import ECHEC, OK, Check
+
+    out = []
+    for cam in cfg.cameras:
+        cap = cv2.VideoCapture(cam.url, cv2.CAP_FFMPEG)
+        ok, frame = cap.read() if cap.isOpened() else (False, None)
+        cap.release()
+        out.append(
+            Check(
+                f"flux {cam.id}",
+                OK if ok else ECHEC,
+                f"{frame.shape[1]}x{frame.shape[0]}" if ok else "aucune image (identifiants, chemin du flux ?)",
+            )
+        )
+    m = cfg.crosscheck.milestone
+    if m.root and m.root.startswith("\\\\") and (cfg.crosscheck.enabled or cfg.hd_plate.enabled):
+        try:
+            from depotwatch.crosscheck.sources import SmbFS
+
+            fs = SmbFS(m.root.lstrip("\\").split("\\")[0], m.username, m.password)
+            n = len(fs.listdir(m.root))
+            out.append(Check("stockage Milestone", OK, f"lecture possible ({n} entrée(s))"))
+        except Exception as e:  # noqa: BLE001
+            out.append(Check("stockage Milestone", ECHEC, f"{type(e).__name__} (identifiants, droits, partage ?)"))
+    return out
+
+
+def cmd_migrate_export(args: argparse.Namespace) -> int:
+    """Paquet de migration vers le serveur (spec 021) : base, preuves, modèles, configuration convertie."""
+    from depotwatch.services.migration import build_bundle
+
+    cfg = load_config(args.config)
+    info = build_bundle(
+        cfg, _config_path(args), Path(args.out), server_data_dir=args.data_dir, server_models_dir=args.models_dir,
+        with_secrets=args.with_secrets, with_prospection=args.with_prospection,
+    )  # fmt: skip
+    for w in info.warnings:
+        print(f"attention : {w}")
+    size = info.path.stat().st_size / 1e6
+    print(f"paquet : {info.path} ({size:.0f} Mo, {info.files} fichiers, accès réservé à ce compte)")
+    print("contenu : " + ", ".join(f"{k} {v}" for k, v in info.counts.items() if v))
+    if args.with_secrets:
+        print("ce paquet contient les secrets (.env) : le transférer par un moyen sûr, puis le supprimer")
+    else:
+        print("secrets non inclus : copier config/.env séparément vers /etc/depotwatch/.env")
+    return 0
+
+
+def cmd_migrate_import(args: argparse.Namespace) -> int:
+    from depotwatch.services.migration import BundleError, import_bundle
+
+    try:
+        res = import_bundle(
+            Path(args.bundle), data_dir=Path(args.data_dir), models_dir=Path(args.models_dir),
+            conf_dir=Path(args.conf_dir), cache_dir=Path(args.cache_dir), force=args.force,
+        )  # fmt: skip
+    except BundleError as e:
+        print(f"REFUSÉ : {e}")
+        return 1
+    for w in res["warnings"]:
+        print(f"attention : {w}")
+    print(f"importé : {res['files']} fichiers ; " + ", ".join(f"{k} {v}" for k, v in res["counts"].items() if v))
+    return 0
+
+
+def cmd_backup(args: argparse.Namespace) -> int:
+    from depotwatch.services.migration import backup
+
+    cfg = load_config(args.config)
+    out = backup(cfg, Path(args.out) if args.out else cfg.data_dir / "backups", keep=args.keep)
+    print(f"sauvegarde : {out} ({out.stat().st_size / 1e6:.1f} Mo)")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="depotwatch", description="Détection de dépôts clandestins")
     p.add_argument("-c", "--config", help="fichier YAML (défaut : config/config.yaml ou $DEPOTWATCH_CONFIG)")
@@ -855,6 +953,32 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--retry-wait", type=float, default=600, help="attente avant une passe de rattrapage (s)")
     pr.add_argument("--judge-min", type=float, default=0.35, help="score minimal du juge (ombres, reflets écartés)")
     pr.set_defaults(func=cmd_prospect)
+
+    dr = sub.add_parser("doctor", help="diagnostic de l'installation (modèles, réseau, droits) avant démarrage")
+    dr.add_argument("--deep", action="store_true", help="tester aussi les identifiants (flux, stockage Milestone)")
+    dr.set_defaults(func=cmd_doctor)
+
+    mx = sub.add_parser("migrate-export", help="paquet de migration vers un serveur (base, preuves, modèles)")
+    mx.add_argument("--out", default=".", help="dossier ou fichier .tar.gz")
+    mx.add_argument("--data-dir", default="/var/lib/depotwatch", help="data_dir sur le serveur")
+    mx.add_argument("--models-dir", default="/opt/depotwatch/models", help="dossier des modèles sur le serveur")
+    mx.add_argument("--with-secrets", action="store_true", help="inclure config/.env (paquet à protéger)")
+    mx.add_argument("--with-prospection", action="store_true", help="inclure les vignettes de prospection")
+    mx.set_defaults(func=cmd_migrate_export)
+
+    mi = sub.add_parser("migrate-import", help="installer un paquet de migration (vérifié) sur le serveur")
+    mi.add_argument("bundle")
+    mi.add_argument("--data-dir", default="/var/lib/depotwatch")
+    mi.add_argument("--models-dir", default="/opt/depotwatch/models")
+    mi.add_argument("--conf-dir", default="/etc/depotwatch")
+    mi.add_argument("--cache-dir", default="/var/lib/depotwatch/.cache", help="cache des modèles de plaque")
+    mi.add_argument("--force", action="store_true", help="remplacer la base et la configuration existantes")
+    mi.set_defaults(func=cmd_migrate_import)
+
+    bk = sub.add_parser("backup", help="sauvegarde de la base et des preuves (rotation)")
+    bk.add_argument("--out", help="dossier (défaut : <data_dir>/backups)")
+    bk.add_argument("--keep", type=int, default=14)
+    bk.set_defaults(func=cmd_backup)
 
     ed = sub.add_parser("export-dossier", help="constat PDF + archive des pièces, envoi éventuel")
     ed.add_argument("deposit", type=int)

@@ -1,0 +1,33 @@
+[Unit]
+Description=DepotWatch - sauvegarde de la base et des preuves
+
+[Service]
+Type=oneshot
+User=depotwatch
+Group=depotwatch
+WorkingDirectory=/var/lib/depotwatch
+Environment=DEPOTWATCH_CONFIG=/etc/depotwatch/config.yaml
+Environment=HOME=/var/lib/depotwatch
+# 14 sauvegardes gardées dans /var/lib/depotwatch/backups : les copier aussi hors de la machine
+ExecStart=/opt/depotwatch/.venv/bin/depotwatch backup --keep 14
+Nice=10
+IOSchedulingClass=idle
+
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+LockPersonality=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+ReadWritePaths=/var/lib/depotwatch
+ReadOnlyPaths=/etc/depotwatch /opt/depotwatch

@@ -12,6 +12,8 @@ Group=depotwatch
 WorkingDirectory=/var/lib/depotwatch
 Environment=DEPOTWATCH_CONFIG=/etc/depotwatch/config.yaml
 Environment=YOLO_CONFIG_DIR=/var/lib/depotwatch/.ultralytics
+# cache des modèles de lecture de plaque (fast-alpr) : /var/lib/depotwatch/.cache
+Environment=HOME=/var/lib/depotwatch
 ExecStart=/opt/depotwatch/.venv/bin/depotwatch run
 Restart=always
 RestartSec=10
@@ -38,6 +40,8 @@ AmbientCapabilities=
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
+# appel refusé : erreur visible dans le journal plutôt qu'un arrêt brutal (SIGSYS) difficile à diagnostiquer
+SystemCallErrorNumber=EPERM
 ReadWritePaths=/var/lib/depotwatch
 ReadOnlyPaths=/etc/depotwatch /opt/depotwatch
 

@@ -347,16 +347,54 @@ Les jeux de données et modèles entraînés restent en local (`datasets/`, `mod
 ## Déploiement Debian 12/13
 
 ```bash
-sudo deploy/debian/install.sh
+sudo deploy/debian/install.sh            # installation ou mise à jour (relançable)
 sudoedit /etc/depotwatch/config.yaml /etc/depotwatch/.env
-sudo -u depotwatch /opt/depotwatch/.venv/bin/depotwatch -c /etc/depotwatch/config.yaml check-camera cam1
+sudo -u depotwatch env HOME=/var/lib/depotwatch /opt/depotwatch/.venv/bin/depotwatch \
+  -c /etc/depotwatch/config.yaml doctor --deep
 sudo systemctl enable --now depotwatch
 journalctl -u depotwatch -f
 ```
 
-Ressources indicatives : 2 à 4 cœurs, 2 Go de RAM pour 3 caméras à 2 images/s (~50 ms par image et
-par caméra sur un processeur récent). Sur un serveur Intel, l'export OpenVINO
-(`scripts/train.py --export openvino`) accélère encore l'inférence.
+Le script installe aussi les extras `milestone` et `alpr`, une sauvegarde quotidienne (minuterie
+`depotwatch-backup.timer`, 02:30, 14 copies dans `/var/lib/depotwatch/backups`, à recopier hors de la
+machine) et lance le diagnostic. Il ne démarre pas le service lors d'une première installation. Internet est
+nécessaire pendant l'installation (paquets Python).
+
+Ressources indicatives : 4 cœurs, 4 Go de RAM (analyse en direct, juge, lecture de plaque sur la vidéo HD).
+Sur un serveur Intel, l'export OpenVINO (`scripts/train.py --export openvino`) accélère l'inférence.
+
+### Diagnostic (`depotwatch doctor`)
+
+Une ligne OK / ATTENTION / ÉCHEC par point : configuration et secrets, dossier de données et droits, base
+(intégrité), modèles (présents, chemins absolus), extras, modèles de lecture de plaque, ffmpeg, fuseau,
+disque, ressources, joignabilité des caméras / caméra de plaques / stockage Milestone (SMB 445) / SMTP,
+exposition de l'interface. `--deep` teste aussi les identifiants (une image de chaque flux, lecture du
+stockage Milestone). Code de sortie 1 s'il reste un ÉCHEC. Aucun secret, aucune plaque n'est affiché.
+
+### Migration depuis une autre machine (ex. Mac de développement)
+
+1. **Arrêter DepotWatch sur l'ancienne machine.** Deux instances en parallèle enverraient chaque alerte et
+   chaque contrôle croisé en double, et l'historique se séparerait.
+2. Sur l'ancienne machine : `depotwatch migrate-export --out ~/` → un paquet `.tar.gz` (accès réservé au
+   compte) avec une copie cohérente de la base (dépôts, plaques liées, lecture HD, calage, avis, traces de
+   consultation, constats envoyés), les preuves, les modèles cités par la configuration, les modèles de
+   lecture de plaque et la configuration convertie (`data_dir`, chemins de modèles sous
+   `/opt/depotwatch/models`), avec les empreintes SHA-256 de chaque fichier.
+   - les secrets (`config/.env`) ne sont inclus qu'avec `--with-secrets` ; sinon, copier `.env` à part ;
+   - `--with-prospection` ajoute les vignettes de prospection.
+3. Copier le paquet sur le serveur (`scp`), puis :
+   `sudo deploy/debian/install.sh --bundle depotwatch-migration-….tar.gz`.
+   Le paquet est vérifié avant toute écriture (empreintes, chemins, liens) ; une base ou une configuration
+   déjà présente n'est jamais écrasée (`--force` : l'ancienne base est gardée à côté, la configuration
+   migrée est écrite en `config.yaml.migration` sinon).
+4. `doctor --deep`, puis démarrer le service. Supprimer le paquet des deux machines une fois la reprise
+   vérifiée (il contient des données personnelles).
+
+### Accès des agents (HTTPS)
+
+Laisser DepotWatch sur `127.0.0.1` et le publier par un reverse proxy HTTPS restreint au réseau interne :
+exemple commenté dans `deploy/debian/nginx-depotwatch.conf` (`web.username` / `web.password`,
+`web.public_url`, `web.allowed_hosts`).
 
 ## Sécurité (déploiement)
 

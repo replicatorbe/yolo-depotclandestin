@@ -1,0 +1,11 @@
+[Unit]
+Description=DepotWatch - sauvegarde quotidienne
+
+[Timer]
+# avant le contrôle croisé de 3 h ; rattrapée au démarrage si la machine était éteinte
+OnCalendar=*-*-* 02:30:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
