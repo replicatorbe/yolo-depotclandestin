@@ -318,3 +318,75 @@ def test_prospect_rattrape_les_jours_en_erreur(monkeypatch, tmp_path):
     monkeypatch.setattr(main_mod.time, "sleep", lambda s: None)
     assert main_mod.main(["prospect", "--days", "1", "--retry-wait", "0"]) == 0
     assert sorted(calls) == ["dev0", "dev1", "dev1"]
+
+
+# -- spec 023 : lecture du bloc suivant pendant le décodage du bloc courant ----------------------------
+
+
+class SlowFS(FakeFS):
+    """Lecture lente (réseau) : compte les lectures simultanées."""
+
+    def __init__(self, blocks, delay=0.05):
+        super().__init__(blocks)
+        import threading
+
+        self.delay, self.active, self.peak, self._lock = delay, 0, 0, threading.Lock()
+
+    def read_head(self, path, n):
+        import time
+
+        if path.endswith("config.xml"):
+            return super().read_head(path, n)
+        with self._lock:
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+        time.sleep(self.delay)
+        try:
+            return super().read_head(path, n)
+        finally:
+            with self._lock:
+                self.active -= 1
+
+
+def _slow_decode(delay):
+    import time
+
+    import numpy as np
+
+    def decode(data):
+        time.sleep(delay)
+        return np.zeros((4, 4, 3), np.uint8)
+
+    return decode
+
+
+def test_next_block_is_read_while_current_is_decoded(monkeypatch):
+    import time
+
+    from depotwatch.crosscheck import sources
+
+    blocks = {f"block{i}.blk": (T0 + timedelta(seconds=22 * i + 3), b"x") for i in range(200)}
+    monkeypatch.setattr(sources, "first_frame", _slow_decode(0.05))
+    fs = SlowFS(blocks)
+    t = time.perf_counter()
+    frames = list(MilestoneFrames("root", "dev", "trk", step_s=600, fs=fs).frames(T0, T0 + timedelta(hours=2)))
+    elapsed = time.perf_counter() - t
+    assert len(frames) == 8 and len(set(fs.opened)) == 8  # mêmes blocs qu'en lecture séquentielle
+    assert [f[0] for f in frames] == sorted(f[0] for f in frames)  # ordre conservé
+    assert elapsed < 8 * 0.1 * 0.8  # lecture et décodage se recouvrent (séquentiel : 8 × 0,1 s)
+    assert fs.peak <= 2  # le serveur refuse au-delà de 3 lectures simultanées
+
+
+def test_failed_block_falls_back_to_the_next_one(monkeypatch):
+    import numpy as np
+
+    from depotwatch.crosscheck import sources
+
+    blocks = {f"block{i}.blk": (T0 + timedelta(seconds=22 * i + 3), bytes([i])) for i in range(200)}
+    bad = {blocks["block0.blk"][1]}
+    monkeypatch.setattr(sources, "first_frame", lambda data: None if data[:1] in bad else np.zeros((4, 4, 3), np.uint8))
+    frames = list(
+        MilestoneFrames("root", "dev", "trk", step_s=600, fs=FakeFS(blocks)).frames(T0, T0 + timedelta(hours=2))
+    )
+    # bloc 0 illisible : le bloc 1 (22 s plus tard) est pris, comme en lecture séquentielle
+    assert frames[0][0] == T0 + timedelta(seconds=25)

@@ -321,6 +321,11 @@ class MilestoneFrames:
             listing = sorted(
                 ((n, t) for n, t in listing if BLOCK.search(n)), key=lambda x: int(BLOCK.search(x[0]).group(1))
             )
+            if listing and all(t is not None for _, t in listing):
+                for ts, img in self._prefetched(folder, listing, start, end, last):
+                    last = ts
+                    yield ts, img
+                continue
             for name, approx in listing:
                 path = self.fs.join(folder, name)
                 if approx is not None:  # datation par la liste : on n'ouvre que les blocs retenus
@@ -349,6 +354,71 @@ class MilestoneFrames:
                 last = ts
                 yield ts, img
 
+    def _wanted(self, listing, i: int, start: datetime, end: datetime, last: datetime | None) -> int | None:
+        """Premier bloc à partir de `i` à ouvrir, d'après sa date de liste, sachant la dernière image retenue."""
+        for j in range(i, len(listing)):
+            approx = listing[j][1]
+            if not start - timedelta(seconds=30) <= approx <= end + timedelta(seconds=30):
+                continue
+            if last is not None and (approx - last).total_seconds() < self.step_s - 30:
+                continue
+            return j
+        return None
+
+    def _prefetched(self, folder, listing, start, end, last):
+        """Mêmes blocs que la lecture séquentielle, mais le bloc probablement suivant est lu et décodé pendant
+        qu'on traite le courant (réseau et décodage se recouvrent). Au plus 2 lectures simultanées : le
+        serveur Milestone en refuse au-delà de 3. Si le bloc courant est illisible ou hors période, la
+        prévision est abandonnée et l'on reprend au bloc suivant, comme en séquentiel."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        def read(j):
+            return self._read_frame(self.fs.join(folder, listing[j][0]))
+
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="milestone") as pool:
+            futures = {}
+            cur = self._wanted(listing, 0, start, end, last)
+            while cur is not None:
+                if cur not in futures:
+                    futures[cur] = pool.submit(read, cur)
+                # prévision : le bloc courant sera retenu avec une heure proche de sa date de liste
+                guess = self._wanted(listing, cur + 1, start, end, listing[cur][1] - timedelta(seconds=3))
+                if guess is not None and guess not in futures:
+                    futures[guess] = pool.submit(read, guess)
+                got = futures.pop(cur).result()
+                if got is not None and start <= got[0] <= end:
+                    ts, img = got
+                    h, w = img.shape[:2]
+                    if w > self.max_width:
+                        img = cv2.resize(
+                            img, (self.max_width, int(h * self.max_width / w)), interpolation=cv2.INTER_AREA
+                        )
+                    last = ts
+                    yield ts, img
+                nxt = self._wanted(listing, cur + 1, start, end, last)
+                for j in [j for j in futures if j != nxt]:  # prévision fausse : abandonnée
+                    futures.pop(j).cancel()
+                cur = nxt
+
+    def _read_ahead(self, folder: str, names: list[str]) -> Iterator[bytes | None]:
+        """Blocs entiers dans l'ordre ; le suivant est lu pendant le décodage du courant (seuls les octets
+        sont lus d'avance, jamais les images décodées : quelques Mo, pas des centaines)."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        def read(name):
+            path = self.fs.join(folder, name)
+            try:
+                return self.fs.read_all(path) if hasattr(self.fs, "read_all") else self.fs.read_head(path, 1 << 30)
+            except OSError:
+                return None
+
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="milestone") as pool:
+            nxt = pool.submit(read, names[0]) if names else None
+            for k in range(len(names)):
+                cur = nxt
+                nxt = pool.submit(read, names[k + 1]) if k + 1 < len(names) else None
+                yield cur.result()
+
     def dense(self, start: datetime, end: datetime, fps: float = 1.0) -> Iterator[tuple[datetime, np.ndarray]]:
         """Images en pleine résolution à `fps` images/s entre start et end (blocs lus en entier)."""
         prefix = f"{self.device}_LOCAL_"
@@ -368,14 +438,13 @@ class MilestoneFrames:
             listing = sorted(
                 ((n, t) for n, t in listing if BLOCK.search(n)), key=lambda x: int(BLOCK.search(x[0]).group(1))
             )
-            for name, approx in listing:
-                # un bloc dure ~20-30 s : il peut commencer jusqu'à une minute avant `start`
-                if approx is not None and not start - timedelta(seconds=60) <= approx <= end + timedelta(seconds=5):
-                    continue
-                path = self.fs.join(folder, name)
-                try:
-                    data = self.fs.read_all(path) if hasattr(self.fs, "read_all") else self.fs.read_head(path, 1 << 30)
-                except OSError:
+            # un bloc dure ~20-30 s : il peut commencer jusqu'à une minute avant `start`
+            names = [
+                n for n, approx in listing
+                if approx is None or start - timedelta(seconds=60) <= approx <= end + timedelta(seconds=5)
+            ]  # fmt: skip
+            for data in self._read_ahead(folder, names):
+                if data is None:
                     continue
                 ts0 = filetime(data)
                 if ts0 is None:
