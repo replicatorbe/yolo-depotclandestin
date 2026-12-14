@@ -82,7 +82,7 @@ def test_health_503_and_banner(tmp_path):
     repo = DepositRepository(cfg.db_path)
     s = sup({"cam1": Cam(last=T)})
     s.check(T + timedelta(minutes=10))
-    client = TestClient(create_app(cfg, repo, {}, supervisor=s))
+    client = TestClient(base_url="http://localhost", app=create_app(cfg, repo, {}, supervisor=s))
     r = client.get("/api/health")
     assert r.status_code == 503 and r.json()["problems"]
     assert "injoignable" in client.get("/").text

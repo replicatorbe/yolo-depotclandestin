@@ -190,7 +190,7 @@ def test_crosscheck_page_and_api(tmp_path):
     cfg = make_cfg(tmp_path)
     repo = DepositRepository(cfg.db_path)
     repo.add_crosscheck("2026-12-13", "cam1", T0, 576, 3, 2, 1, None, 42.0)
-    client = TestClient(create_app(cfg, repo, {}))
+    client = TestClient(base_url="http://localhost", app=create_app(cfg, repo, {}))
     page = client.get("/controle").text
     assert "Contrôle croisé" in page and "2026-12-13" in page and "576" in page
     data = client.get("/api/crosscheck").json()

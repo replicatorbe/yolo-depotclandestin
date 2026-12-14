@@ -110,10 +110,24 @@ class WebConfig(BaseModel):
     def is_local(self) -> bool:
         return self.host in ("127.0.0.1", "localhost", "::1")
 
+    @property
+    def proxied(self) -> bool:
+        """Publiée par un reverse proxy : adresse publique ou noms d'hôte autres que locaux."""
+        local = {"127.0.0.1", "localhost", "::1", "[::1]"}
+        return bool(self.public_url) or any(h not in local for h in self.allowed_hosts or [])
+
+    @property
+    def open_access(self) -> bool:
+        """Sans identifiants : seulement en local strict (ni réseau, ni reverse proxy)."""
+        return self.is_local and not self.proxied and not self.password
+
     @model_validator(mode="after")
     def _auth_when_exposed(self) -> WebConfig:
-        if not self.is_local and not (self.username and self.password):
-            raise ValueError("web.username et web.password sont obligatoires si web.host n'est pas local")
+        if (not self.is_local or self.proxied) and not (self.username and self.password):
+            raise ValueError(
+                "web.username et web.password sont obligatoires si l'interface est ouverte au réseau "
+                "(web.host non local) ou publiée par un reverse proxy (web.public_url, web.allowed_hosts)"
+            )
         return self
 
 

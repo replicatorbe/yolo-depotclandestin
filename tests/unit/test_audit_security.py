@@ -61,7 +61,7 @@ def test_csrf_cross_origin_post_rejected(tmp_path):
     cfg = make_cfg(tmp_path)
     repo = DepositRepository(cfg.db_path)
     dep = repo.add(Deposit("cam1", DepositStatus.CONFIRMED, NOW, NOW, [0.1, 0.1, 0.2, 0.2], 0.01, NOW))
-    client = TestClient(create_app(cfg, repo, {}))
+    client = TestClient(base_url="http://localhost", app=create_app(cfg, repo, {}))
     evil = client.post(
         f"/deposits/{dep.id}/status",
         data={"status": "false_positive"},
@@ -72,7 +72,7 @@ def test_csrf_cross_origin_post_rejected(tmp_path):
     ok = client.post(
         f"/deposits/{dep.id}/status",
         data={"status": "true_positive"},
-        headers={"Origin": "http://testserver"},
+        headers={"Origin": "http://localhost"},
         follow_redirects=False,
     )
     assert ok.status_code == 303
@@ -100,7 +100,7 @@ def test_plate_api_access_is_logged(tmp_path):
     cfg = make_cfg(tmp_path)
     cfg.plates = PlatesConfig(enabled=True, url="http://cam", live_view=True)
     repo = DepositRepository(cfg.db_path)
-    TestClient(create_app(cfg, repo, {})).get("/api/plates/latest")
+    TestClient(base_url="http://localhost", app=create_app(cfg, repo, {})).get("/api/plates/latest")
     assert len(repo.plate_accesses(0)) == 1
     repo.close()
 

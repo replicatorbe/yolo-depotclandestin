@@ -381,9 +381,11 @@ stockage Milestone). Code de sortie 1 s'il reste un ÉCHEC. Aucun secret, aucune
    lecture de plaque et la configuration convertie (`data_dir`, chemins de modèles sous
    `/opt/depotwatch/models`), avec les empreintes SHA-256 de chaque fichier.
    - les secrets (`config/.env`) ne sont inclus qu'avec `--with-secrets` ; sinon, copier `.env` à part ;
-   - `--with-prospection` ajoute les vignettes de prospection.
+   - `--with-prospection` ajoute les vignettes de prospection ;
+   - noter l'empreinte SHA-256 du paquet affichée à la fin : le manifeste interne protège contre la
+     corruption, l'empreinte notée garantit que le paquet n'a pas été modifié en chemin.
 3. Copier le paquet sur le serveur (`scp`), puis :
-   `sudo deploy/debian/install.sh --bundle depotwatch-migration-….tar.gz`.
+   `sudo deploy/debian/install.sh --bundle depotwatch-migration-….tar.gz --sha256 <empreinte notée>`.
    Le paquet est vérifié avant toute écriture (empreintes, chemins, liens) ; une base ou une configuration
    déjà présente n'est jamais écrasée (`--force` : l'ancienne base est gardée à côté, la configuration
    migrée est écrite en `config.yaml.migration` sinon).
@@ -392,7 +394,9 @@ stockage Milestone). Code de sortie 1 s'il reste un ÉCHEC. Aucun secret, aucune
 
 ### Accès des agents (HTTPS)
 
-Laisser DepotWatch sur `127.0.0.1` et le publier par un reverse proxy HTTPS restreint au réseau interne :
+Laisser DepotWatch sur `127.0.0.1` et le publier par un reverse proxy HTTPS restreint au réseau interne
+(identifiants alors obligatoires : la configuration est refusée sans `web.username` / `web.password` dès que
+`web.public_url` ou `web.allowed_hosts` désigne une adresse publiée) :
 exemple commenté dans `deploy/debian/nginx-depotwatch.conf` (`web.username` / `web.password`,
 `web.public_url`, `web.allowed_hosts`).
 

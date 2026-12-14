@@ -7,8 +7,9 @@ Paquet (`.tar.gz`, créé en 0600) :
 - `models/<nom>` : modèles cités par la configuration ; `alpr-cache/…` : modèles de lecture de plaque ;
 - `config/config.yaml` converti pour le serveur ; `config/.env` seulement sur demande explicite.
 
-L'import refuse tout paquet altéré, tout chemin hors destination ou lien, et ne remplace jamais une base
-existante sans `force` (l'ancienne est alors conservée à côté).
+L'import refuse tout paquet corrompu, tout chemin hors destination ou lien, et ne remplace jamais une base
+existante sans `force` (l'ancienne est alors conservée à côté). Le manifeste interne garantit l'intégrité,
+pas l'origine : l'empreinte du paquet entier, affichée à l'export, est à vérifier à l'import (`--sha256`).
 """
 
 from __future__ import annotations
@@ -158,6 +159,12 @@ def _clean_member(ti: tarfile.TarInfo) -> tarfile.TarInfo:
     return ti
 
 
+def write_private(path: Path, data: bytes) -> None:
+    """Écrit un fichier lisible par ce seul compte (données personnelles : constat, archive)."""
+    with _private_file(Path(path)) as f:
+        f.write(data)
+
+
 def _private_file(path: Path):
     """Fichier créé directement en 0600 (jamais lisible par d'autres, même brièvement)."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -252,8 +259,16 @@ def _safe_name(name: str) -> bool:
     return bool(name) and not p.is_absolute() and ".." not in p.parts and "\\" not in name
 
 
-def verify_bundle(path: Path) -> dict:
+def bundle_sha256(path: Path) -> str:
+    """Empreinte du paquet entier, affichée à l'export : la comparer à l'import en garantit l'origine
+    (le manifeste interne ne protège que contre la corruption, pas contre une modification volontaire)."""
+    return _sha256(Path(path))
+
+
+def verify_bundle(path: Path, expected_sha256: str | None = None) -> dict:
     """Manifeste d'un paquet après contrôle complet (membres sûrs, empreintes, rien en plus, rien en moins)."""
+    if expected_sha256 and bundle_sha256(path) != expected_sha256.strip().lower():
+        raise BundleError("empreinte du paquet différente de celle affichée à l'export : paquet modifié")
     try:
         tf = tarfile.open(path, "r:gz")
     except (tarfile.TarError, OSError) as e:
@@ -295,9 +310,18 @@ def verify_bundle(path: Path) -> dict:
 
 
 def _place(src: Path, dst: Path, mode: int = 0o640) -> None:
+    """Copie sans jamais suivre de lien : l'import tourne en root dans des dossiers que le compte du service
+    peut modifier (un lien posé là redirigerait l'écriture ailleurs)."""
+    for parent in (dst.parent, *dst.parent.parents):
+        if parent.is_symlink():
+            raise BundleError(f"destination refusée (lien symbolique) : {parent}")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(src, dst)
-    os.chmod(dst, mode)
+    if dst.is_symlink():
+        raise BundleError(f"destination refusée (lien symbolique) : {dst}")
+    fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
+    os.fchmod(fd, mode)  # fichier déjà présent : droits remis aussi
+    with os.fdopen(fd, "wb") as out, src.open("rb") as f:
+        shutil.copyfileobj(f, out)
 
 
 def import_bundle(
@@ -309,9 +333,10 @@ def import_bundle(
     cache_dir: Path,
     force: bool = False,
     now: datetime | None = None,
+    expected_sha256: str | None = None,
 ) -> dict:
     """Installe un paquet vérifié : données, modèles, caches de plaque, configuration (sans rien écraser)."""
-    manifest = verify_bundle(path)
+    manifest = verify_bundle(path, expected_sha256)
     now = now or datetime.now()
     data_dir, models_dir, conf_dir, cache_dir = map(Path, (data_dir, models_dir, conf_dir, cache_dir))
     db_dst = data_dir / DB_NAME

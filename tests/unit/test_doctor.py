@@ -125,7 +125,7 @@ def test_exposed_web_without_https_warned(tmp_path):
     assert _by(run_checks(cfg, _probes()), "interface web")[0].status == WARN
     cfg = _cfg(
         tmp_path,
-        web={"host": "127.0.0.1", "public_url": "https://depotwatch.example.org"},
+        web={"host": "127.0.0.1", "public_url": "https://depotwatch.example.org", "username": "a", "password": "b"},
     )
     assert _by(run_checks(cfg, _probes()), "interface web")[0].status == OK
 

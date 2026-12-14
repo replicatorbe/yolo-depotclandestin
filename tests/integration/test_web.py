@@ -29,7 +29,7 @@ class FakeCamera:
 def make_cfg(tmp_path, **web) -> AppConfig:
     return AppConfig(
         data_dir=tmp_path,
-        web=WebConfig(**({"allowed_hosts": ["testserver"]} | web)),
+        web=WebConfig(**web),
         cameras=[
             CameraConfig(
                 id="cam1",
@@ -62,7 +62,7 @@ def env(tmp_path):
         )
     )
     cam = FakeCamera()
-    client = TestClient(create_app(cfg, repo, {"cam1": cam}))
+    client = TestClient(base_url="http://localhost", app=create_app(cfg, repo, {"cam1": cam}))
     return client, repo, dep, cam
 
 
@@ -112,7 +112,7 @@ def test_exposed_web_requires_password(tmp_path):
     with pytest.raises(ValueError):
         make_cfg(tmp_path, host="0.0.0.0")
     cfg = make_cfg(tmp_path, host="0.0.0.0", username="agent", password="secret")
-    client = TestClient(create_app(cfg, DepositRepository(cfg.db_path), {}))
+    client = TestClient(base_url="http://localhost", app=create_app(cfg, DepositRepository(cfg.db_path), {}))
     assert client.get("/").status_code == 401
     assert client.get("/", auth=("agent", "secret")).status_code == 200
 
@@ -145,7 +145,7 @@ def test_review_mode_without_cameras(tmp_path):
     dep = repo.add(
         Deposit("mivia", DepositStatus.TO_REVIEW, NOW, NOW, [0.4, 0.5, 0.5, 0.6], 0.01, NOW, note="Mivia vid0153")
     )
-    client = TestClient(create_app(cfg, repo, {}))
+    client = TestClient(base_url="http://localhost", app=create_app(cfg, repo, {}))
     assert f"#{dep.id}" in client.get("/?status=to_review").text
     assert client.get(f"/deposits/{dep.id}").status_code == 200
     r = client.post(f"/deposits/{dep.id}/status", data={"status": "true_positive"}, follow_redirects=False)
@@ -182,7 +182,11 @@ def test_sort_by_confidence(tmp_path):
             label_confidence=0.9,
         )
     )
-    text = TestClient(create_app(cfg, repo, {})).get("/?status=to_review&sort=confiance").text
+    text = (
+        TestClient(base_url="http://localhost", app=create_app(cfg, repo, {}))
+        .get("/?status=to_review&sort=confiance")
+        .text
+    )
     assert text.index(f"#{high.id}") < text.index(f"#{low.id}")
 
 
@@ -207,7 +211,7 @@ def test_vehicle_section_shows_plate_and_logs_access(tmp_path):
     dep.plate_verdict = "identifié"
     repo.update(dep)
     repo.link_plates(dep.id, [(pid, 1, 4.2, 13.0, "départ", {"aller_retour": "✓", "ordre": "—", "type": "✓"})])
-    client = TestClient(create_app(cfg, repo, {}))
+    client = TestClient(base_url="http://localhost", app=create_app(cfg, repo, {}))
     page = client.get(f"/deposits/{dep.id}").text
     assert "Véhicule (caméra de plaques)" in page and "1TST001" in page and "13 s" in page
     assert "Identifié" in page and "✓" in page
@@ -223,10 +227,10 @@ def test_live_plates_view_only_when_enabled_and_logged(tmp_path):
     cfg = make_cfg(tmp_path)
     repo = DepositRepository(cfg.db_path)
     repo.add_plate(PlateRead("anpr", "1", NOW, "1LIV001", "BEL", 2, 0.9, "plates/x_lp.jpg", None))
-    off = TestClient(create_app(cfg, repo, {}))
+    off = TestClient(base_url="http://localhost", app=create_app(cfg, repo, {}))
     assert off.get("/plates").status_code == 404 and off.get("/api/plates/latest").status_code == 404
     cfg.plates = PlatesConfig(enabled=True, url="http://cam", live_view=True)
-    on = TestClient(create_app(cfg, repo, {}))
+    on = TestClient(base_url="http://localhost", app=create_app(cfg, repo, {}))
     assert "Plaques en temps réel" in on.get("/plates").text
     data = on.get("/api/plates/latest").json()
     assert data["plates"][0]["text"] == "1LIV001" and data["plates"][0]["plate_url"] == "/evidence/plates/x_lp.jpg"
@@ -246,7 +250,7 @@ def test_uncertain_plates_are_folded_and_agent_feedback_rejects_a_plate(tmp_path
     dep.plate_verdict = "incertain"
     repo.update(dep)
     repo.link_plates(dep.id, [(p1, 1, 1.2, 9.0, "départ", {}), (p2, 2, 0.8, 32.0, "départ", {})])
-    client = TestClient(create_app(cfg, repo, {}))
+    client = TestClient(base_url="http://localhost", app=create_app(cfg, repo, {}))
     page = client.get(f"/deposits/{dep.id}").text
     assert "non attribuées" in page and "<details" in page and "Aucune plaque retenue" in page
 
@@ -278,7 +282,7 @@ def test_hd_plate_section_shows_pattern_logs_access_and_takes_feedback(tmp_path)
          "level": "partielle", "reason": "1 caractère(s) incertain(s)"},
         NOW,
     )  # fmt: skip
-    client = TestClient(create_app(cfg, repo, {}))
+    client = TestClient(base_url="http://localhost", app=create_app(cfg, repo, {}))
     page = client.get(f"/deposits/{dep.id}").text
     assert "1-AB?-123" in page and "Lecture partielle" in page and "45 lecture(s)" in page
     assert len(repo.plate_accesses(dep.id)) == 1
@@ -315,7 +319,7 @@ def test_constat_download_and_send_from_the_deposit_page(tmp_path, monkeypatch):
     cfg.notifications.email.host, cfg.notifications.email.sender = "smtp.example.org", "dw@example.org"
     repo = DepositRepository(cfg.db_path)
     dep = repo.add(Deposit("cam1", DepositStatus.CONFIRMED, NOW, NOW, [0.1, 0.1, 0.2, 0.2], 0.01, NOW))
-    client = TestClient(create_app(cfg, repo, {}))
+    client = TestClient(base_url="http://localhost", app=create_app(cfg, repo, {}))
     page = client.get(f"/deposits/{dep.id}").text
     assert "Qualifier d'abord" in page and "constat.pdf" not in page
     assert client.get(f"/deposits/{dep.id}/constat.pdf").status_code == 409  # pas encore qualifié

@@ -565,9 +565,11 @@ def cmd_export_dossier(args: argparse.Namespace) -> int:
     try:
         d = build(dep, repo, EvidenceStore(cfg.evidence_dir), cfg.exports,
                   names.get(dep.camera_id, dep.camera_id), user)  # fmt: skip
+        from depotwatch.services.migration import write_private
+
         out = Path(args.out or d.filename)
-        out.write_bytes(d.pdf)
-        out.with_suffix(".zip").write_bytes(d.zip)
+        write_private(out, d.pdf)  # données personnelles : lisibles par ce seul compte
+        write_private(out.with_suffix(".zip"), d.zip)
         now = datetime.now().astimezone()
         repo.add_export(dep.id, d.kind, "download-pdf", user, None, d.sha256, True, None, now)
         repo.log_plate_access(dep.id, user, now)
@@ -781,8 +783,11 @@ def cmd_migrate_export(args: argparse.Namespace) -> int:
     )  # fmt: skip
     for w in info.warnings:
         print(f"attention : {w}")
+    from depotwatch.services.migration import bundle_sha256
+
     size = info.path.stat().st_size / 1e6
     print(f"paquet : {info.path} ({size:.0f} Mo, {info.files} fichiers, accès réservé à ce compte)")
+    print(f"empreinte SHA-256 du paquet (à noter, vérifiée à l'import par --sha256) : {bundle_sha256(info.path)}")
     print("contenu : " + ", ".join(f"{k} {v}" for k, v in info.counts.items() if v))
     if args.with_secrets:
         print("ce paquet contient les secrets (.env) : le transférer par un moyen sûr, puis le supprimer")
@@ -798,6 +803,7 @@ def cmd_migrate_import(args: argparse.Namespace) -> int:
         res = import_bundle(
             Path(args.bundle), data_dir=Path(args.data_dir), models_dir=Path(args.models_dir),
             conf_dir=Path(args.conf_dir), cache_dir=Path(args.cache_dir), force=args.force,
+            expected_sha256=args.sha256,
         )  # fmt: skip
     except BundleError as e:
         print(f"REFUSÉ : {e}")
@@ -973,6 +979,7 @@ def main(argv: list[str] | None = None) -> int:
     mi.add_argument("--conf-dir", default="/etc/depotwatch")
     mi.add_argument("--cache-dir", default="/var/lib/depotwatch/.cache", help="cache des modèles de plaque")
     mi.add_argument("--force", action="store_true", help="remplacer la base et la configuration existantes")
+    mi.add_argument("--sha256", help="empreinte du paquet affichée à l'export (garantit qu'il n'a pas été modifié)")
     mi.set_defaults(func=cmd_migrate_import)
 
     bk = sub.add_parser("backup", help="sauvegarde de la base et des preuves (rotation)")

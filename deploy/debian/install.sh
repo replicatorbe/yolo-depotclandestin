@@ -2,6 +2,7 @@
 # Installation ou mise à jour de DepotWatch sur Debian 12/13 (en root, depuis la racine du dépôt).
 #   sudo deploy/debian/install.sh                          # installation / mise à jour
 #   sudo deploy/debian/install.sh --bundle paquet.tar.gz   # + reprise d'une installation existante (Mac…)
+#   sudo deploy/debian/install.sh --bundle paquet.tar.gz --sha256 <empreinte affichée à l'export>
 #   sudo deploy/debian/install.sh --bundle paquet.tar.gz --force   # remplace base et configuration présentes
 # - code dans /opt/depotwatch, configuration dans /etc/depotwatch, données dans /var/lib/depotwatch
 # - service systemd « depotwatch » (utilisateur système « depotwatch »), sauvegarde quotidienne
@@ -15,11 +16,14 @@ DATA_DIR=/var/lib/depotwatch
 SRC_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 BUNDLE=""
 FORCE=""
+SHA=""
+UV_VERSION=0.12.19   # version d'uv installée (script officiel de cette version, pas « latest »)
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --bundle) BUNDLE="$(realpath "$2")"; shift 2 ;;
     --force) FORCE="--force"; shift ;;
+    --sha256) SHA="$2"; shift 2 ;;
     *) echo "option inconnue : $1" >&2; exit 2 ;;
   esac
 done
@@ -45,7 +49,7 @@ apt-get install -y -qq python3 python3-venv curl ca-certificates libgl1 libglib2
 
 if ! command -v uv >/dev/null 2>&1; then
   echo "==> Installation de uv"
-  curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
+  curl -LsSf "https://astral.sh/uv/$UV_VERSION/install.sh" | env UV_INSTALL_DIR=/usr/local/bin sh
 fi
 
 echo "==> Utilisateur système"
@@ -72,7 +76,7 @@ mkdir -p "$CONF_DIR" "$DATA_DIR" "$APP_DIR/models"
 if [[ -n "$BUNDLE" ]]; then
   echo "==> Reprise du paquet $(basename "$BUNDLE")"
   "$DW" migrate-import "$BUNDLE" --data-dir "$DATA_DIR" --models-dir "$APP_DIR/models" \
-    --conf-dir "$CONF_DIR" --cache-dir "$DATA_DIR/.cache" $FORCE
+    --conf-dir "$CONF_DIR" --cache-dir "$DATA_DIR/.cache" $FORCE ${SHA:+--sha256 "$SHA"}
 fi
 
 echo "==> Configuration"
@@ -81,7 +85,7 @@ if [[ ! -f "$CONF_DIR/config.yaml" ]]; then
   echo "   -> modèle de configuration créé : éditer $CONF_DIR/config.yaml"
 fi
 if [[ ! -f "$CONF_DIR/.env" ]]; then
-  cp config/.env.example "$CONF_DIR/.env"
+  install -m 640 -o root -g depotwatch config/.env.example "$CONF_DIR/.env"
   echo "   -> secrets à renseigner : $CONF_DIR/.env (ou copier le .env du Mac)"
 fi
 
@@ -111,9 +115,12 @@ mkdir -p "$DATA_DIR/backups"
 chown -R depotwatch:depotwatch "$DATA_DIR"
 chmod 750 "$DATA_DIR"   # base (plaques liées, preuves) : illisible pour les autres comptes locaux
 chmod 700 "$DATA_DIR/backups"
+# « * » ne couvre pas les fichiers cachés : .env (secrets) est traité explicitement
+shopt -s dotglob nullglob
 chown root:depotwatch "$CONF_DIR" "$CONF_DIR"/*
 chmod 750 "$CONF_DIR"
 chmod 640 "$CONF_DIR"/*
+shopt -u dotglob nullglob
 
 if grep -qE '^hd_plate:' "$CONF_DIR/config.yaml" && \
    sed -n '/^hd_plate:/,/^[a-z]/p' "$CONF_DIR/config.yaml" | grep -qE '^\s+enabled:\s*true'; then

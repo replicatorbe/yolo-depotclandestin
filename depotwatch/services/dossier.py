@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 from depotwatch.models.domain import DepositStatus
 from depotwatch.services.detector import label_fr
@@ -153,7 +154,13 @@ def _pdf(dep, cfg, camera_name, user, now, pieces, hashes, plates, compress) -> 
 
     st = getSampleStyleSheet()
     small = st["BodyText"].clone("small", fontSize=8, leading=10, textColor=colors.HexColor("#555555"))
-    P = lambda s, style=st["BodyText"]: Paragraph(_txt(s), style)  # noqa: E731
+
+    def P(s, style=st["BodyText"], bold=False):  # noqa: N802
+        # Paragraph interprète un balisage (<img>, <a>…) : tout texte variable (remarque de l'agent, plaque
+        # reçue d'un équipement, nom de caméra) est échappé ; seul le gras est ajouté ici.
+        text = escape(_txt(s))
+        return Paragraph(f"<b>{text}</b>" if bold else text, style)
+
     grid = [("GRID", (0, 0), (-1, -1), 0.3, colors.grey), ("VALIGN", (0, 0), (-1, -1), "TOP")]
     head = grid + [("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#f0f0f0"))]
     buf = io.BytesIO()
@@ -188,8 +195,8 @@ def _pdf(dep, cfg, camera_name, user, now, pieces, hashes, plates, compress) -> 
 
     if plates:
         pt = Table(
-            [[P("<b>Plaque</b>"), P("<b>Source</b>"), P("<b>Niveau</b>")]]
-            + [[P(f"<b>{p['plate']}</b>"), P(p["source"]), P(p["level"])] for p in plates],
+            [[P("Plaque", bold=True), P("Source", bold=True), P("Niveau", bold=True)]]
+            + [[P(p["plate"], bold=True), P(p["source"]), P(p["level"])] for p in plates],
             colWidths=[34 * mm, 90 * mm, 54 * mm],
         )
         pt.setStyle(TableStyle(grid))
@@ -215,7 +222,7 @@ def _pdf(dep, cfg, camera_name, user, now, pieces, hashes, plates, compress) -> 
         k = min(178 * mm / w, 105 * mm / h, 1.0 if w < 400 else 99)
         img.drawWidth, img.drawHeight = w * k, h * k
         block = [P("Images", st["Heading3"])] if first else []  # intertitre jamais seul en bas de page
-        story.append(KeepTogether([*block, P(f"<b>{title}</b>"), img, Spacer(1, 4 * mm)]))
+        story.append(KeepTogether([*block, P(title, bold=True), img, Spacer(1, 4 * mm)]))
         first = False
 
     story += [P("Intégrité et traçabilité", st["Heading3"]), P(DISCLAIMER, small)]

@@ -29,6 +29,10 @@ class StatusUpdate(BaseModel):
     note: str | None = None
 
 
+# images montrant une plaque ou le véhicule lu : leur consultation est tracée
+PLATE_IMAGES = ("_lp.jpg", "_veh.jpg", "plaque_hd.jpg", "vehicule_hd.jpg")
+
+
 def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict, supervisor=None) -> FastAPI:
     """`cameras` : identifiant → CameraController (ou objet compatible)."""
     app = FastAPI(title="DepotWatch", docs_url=None, redoc_url=None)
@@ -62,7 +66,7 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict, superviso
     security = HTTPBasic(auto_error=False)
 
     def auth(credentials: HTTPBasicCredentials | None = Depends(security)) -> None:
-        if cfg.web.is_local and not cfg.web.password:
+        if cfg.web.open_access:
             return
         ok = (
             credentials is not None
@@ -141,9 +145,8 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict, superviso
             hd_view = {**hd, "display": hp.display(), "agent": feedback.get(0)}
         elif hd:
             hd_view = {**hd, "display": None, "agent": feedback.get(0)}
-        if plates or (
-            hd_view and hd_view["display"]
-        ):  # consultation d'une donnée de plaque : toujours tracée (qui, quand, quel dépôt)
+        shows_plate = bool(plates or (hd_view and hd_view["display"]))
+        if shows_plate:  # consultation d'une donnée de plaque : toujours tracée (qui, quand, quel dépôt)
             user = credentials.username if credentials and credentials.username else "local"
             repo.log_plate_access(deposit_id, user, datetime.now().astimezone())
         return templates.TemplateResponse(
@@ -159,7 +162,7 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict, superviso
                 exports=repo.exports_for(deposit_id),
                 export_recipients=cfg.exports.recipients,
                 plate_stats=repo.plate_feedback_stats(),
-                plate_accesses=repo.plate_accesses(deposit_id) if plates else [],
+                plate_accesses=repo.plate_accesses(deposit_id) if shows_plate else [],
             ),
         )
 
@@ -179,11 +182,16 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict, superviso
         return dep, d
 
     @app.get("/deposits/{deposit_id}/constat.{ext}", dependencies=[Depends(auth)])
-    def dossier_download(deposit_id: int, ext: str, credentials: HTTPBasicCredentials | None = Depends(security)):
+    def dossier_download(
+        request: Request, deposit_id: int, ext: str, credentials: HTTPBasicCredentials | None = Depends(security)
+    ):
         """Constat (PDF) ou archive des pièces (ZIP), un seul document pour tous (specs 019-020) ; consigné,
         et compté comme consultation de plaque (le constat peut en contenir une)."""
         if ext not in ("pdf", "zip"):
             raise HTTPException(404, "format inconnu")
+        if request.headers.get("sec-fetch-site") == "cross-site":
+            # requête déclenchée par un autre site (<img>, lien) : ni calcul, ni fausse trace de consultation
+            raise HTTPException(403, "origine refusée")
         user = _user(credentials)
         dep, d = _dossier(deposit_id, user)
         now = datetime.now().astimezone()
@@ -203,6 +211,7 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict, superviso
             send(d, dep, cfg.exports, cfg.notifications.email, repo, user)
         except DossierRefused as exc:
             raise HTTPException(409, str(exc)) from exc
+        repo.log_plate_access(deposit_id, user, datetime.now().astimezone())  # comme le téléchargement
         return RedirectResponse(f"/deposits/{deposit_id}#dossier", status_code=303)
 
     @app.post("/deposits/{deposit_id}/plates/feedback", dependencies=[Depends(auth)])
@@ -337,7 +346,7 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict, superviso
         target = (evidence_root / path).resolve()
         if evidence_root not in target.parents or not target.is_file():
             raise HTTPException(404, "fichier introuvable")
-        if path.startswith("plates/") or target.name.endswith(("_lp.jpg", "_veh.jpg")):
+        if path.startswith("plates/") or target.name.endswith(PLATE_IMAGES):
             log_plate_view(credentials, -1)  # image de plaque ou de véhicule : consultation tracée
         return FileResponse(target)
 

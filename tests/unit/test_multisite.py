@@ -222,7 +222,7 @@ def test_prospection_page(tmp_path):
 
     cv2.imwrite(str(cfg.data_dir / "prospection" / "d1" / "a.jpg"), np.zeros((10, 10, 3), np.uint8))
     repo.add_prospect_finding("d1", T0, [0.1, 0.1, 0.2, 0.2], "d1/a.jpg")
-    client = TestClient(create_app(cfg, repo, {}))
+    client = TestClient(base_url="http://localhost", app=create_app(cfg, repo, {}))
     page = client.get("/prospection").text
     assert "Parking - vue 1" in page and "/prospection/thumb/" in page
     fid = repo.prospect_findings_for("d1")[0]["id"]
