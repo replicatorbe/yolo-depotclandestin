@@ -203,6 +203,53 @@ def first_frame(h264: bytes) -> np.ndarray | None:
     return cv2.imdecode(np.frombuffer(r.stdout, np.uint8), cv2.IMREAD_COLOR)
 
 
+def decode_all(stream: bytes) -> list[np.ndarray]:
+    """Toutes les images décodables d'un flux (lecture de plaque, spec 018)."""
+    exe = shutil.which("ffmpeg")
+    if not exe:
+        raise FileNotFoundError("ffmpeg introuvable")
+    r = subprocess.run(
+        [exe, "-v", "quiet", "-f", video_codec(stream[:65536]), "-i", "pipe:0",
+         "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "2", "pipe:1"],
+        input=stream, capture_output=True, timeout=180, check=False,
+    )  # fmt: skip
+    out, data, i = [], r.stdout, 0
+    while True:  # flux de JPEG concaténés : découpe sur les marqueurs début (FFD8) / fin (FFD9)
+        a = data.find(b"\xff\xd8", i)
+        b = data.find(b"\xff\xd9", a + 2) if a >= 0 else -1
+        if a < 0 or b < 0:
+            break
+        img = cv2.imdecode(np.frombuffer(data[a : b + 2], np.uint8), cv2.IMREAD_COLOR)
+        if img is not None:
+            out.append(img)
+        i = b + 2
+    return out
+
+
+KEY_NAL = re.compile(rb"\x00\x00\x00\x01(?:\x67|\x40\x01)")  # SPS H.264 / VPS H.265 : début d'image clé
+
+
+def record_times(block: bytes) -> list[datetime]:
+    """Heure de chaque image clé d'un bloc : chaque enregistrement porte, 12 octets avant le flux, l'heure
+    en millisecondes Unix (gros-boutiste). Seules les heures à moins d'un jour de l'en-tête du bloc comptent."""
+    t0 = filetime(block)
+    if t0 is None:
+        return []
+    out = []
+    for m in KEY_NAL.finditer(block):
+        p = m.start()
+        if p < 12:
+            continue
+        v = int.from_bytes(block[p - 12 : p - 4], "big")
+        try:
+            t = datetime.fromtimestamp(v / 1000, UTC).astimezone()
+        except (OverflowError, OSError, ValueError):
+            continue
+        if abs((t - t0).total_seconds()) < 86400:
+            out.append(t)
+    return out
+
+
 class MilestoneFrames:
     def __init__(self, root: str, device: str, track: str | None, step_s: float = 150, fs=None, max_width: int = 1280):
         # track None ou « auto » : piste vidéo = la plus volumineuse du config.xml de chaque tranche horaire
@@ -301,6 +348,46 @@ class MilestoneFrames:
                     img = cv2.resize(img, (self.max_width, int(h * self.max_width / w)), interpolation=cv2.INTER_AREA)
                 last = ts
                 yield ts, img
+
+    def dense(self, start: datetime, end: datetime, fps: float = 1.0) -> Iterator[tuple[datetime, np.ndarray]]:
+        """Images en pleine résolution à `fps` images/s entre start et end (blocs lus en entier)."""
+        prefix = f"{self.device}_LOCAL_"
+        tables = sorted(t for t in self.fs.listdir(self.root) if t.startswith(prefix) and self._overlaps(t, start, end))
+        last: datetime | None = None
+        for table in tables:
+            track = self._track_for(self.fs.join(self.root, table))
+            if not track:
+                continue
+            folder = self.fs.join(self.root, table, track)
+            try:
+                listing = self.fs.list_blocks(folder) if hasattr(self.fs, "list_blocks") else []
+                if not listing:
+                    listing = [(n, None) for n in self.fs.listdir(folder)]
+            except OSError:
+                continue
+            listing = sorted(
+                ((n, t) for n, t in listing if BLOCK.search(n)), key=lambda x: int(BLOCK.search(x[0]).group(1))
+            )
+            for name, approx in listing:
+                # un bloc dure ~20-30 s : il peut commencer jusqu'à une minute avant `start`
+                if approx is not None and not start - timedelta(seconds=60) <= approx <= end + timedelta(seconds=5):
+                    continue
+                path = self.fs.join(folder, name)
+                try:
+                    data = self.fs.read_all(path) if hasattr(self.fs, "read_all") else self.fs.read_head(path, 1 << 30)
+                except OSError:
+                    continue
+                ts0 = filetime(data)
+                if ts0 is None:
+                    continue
+                times = record_times(data)
+                imgs = decode_all(data[8:])
+                if len(times) != len(imgs):  # heures par image introuvables : réparties sur ~2 s par image
+                    times = [ts0 + timedelta(seconds=2 * k) for k in range(len(imgs))]
+                for ts, img in zip(times, imgs, strict=True):
+                    if start <= ts <= end and (last is None or (ts - last).total_seconds() >= 1 / fps - 0.05):
+                        last = ts
+                        yield ts, img
 
 
 def build_source(cfg, camera_id: str):

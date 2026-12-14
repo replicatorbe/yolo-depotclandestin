@@ -84,6 +84,19 @@ CREATE TABLE IF NOT EXISTS plate_calibration (
     computed_at TEXT NOT NULL,
     PRIMARY KEY (camera_id, side)
 );
+CREATE TABLE IF NOT EXISTS hd_plates (
+    deposit_id INTEGER PRIMARY KEY,
+    status TEXT NOT NULL,
+    pattern TEXT,
+    fmt TEXT,
+    frames INTEGER NOT NULL DEFAULT 0,
+    readings INTEGER NOT NULL DEFAULT 0,
+    agree INTEGER NOT NULL DEFAULT 0,
+    level TEXT,
+    reason TEXT,
+    crop_path TEXT,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS plate_feedback (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     deposit_id INTEGER NOT NULL,
@@ -382,6 +395,7 @@ class DepositRepository:
             self._conn.execute("DELETE FROM deposit_plates WHERE deposit_id=?", (deposit_id,))
             self._conn.execute("DELETE FROM plate_access WHERE deposit_id=?", (deposit_id,))
             self._conn.execute("DELETE FROM plate_feedback WHERE deposit_id=?", (deposit_id,))
+            self._conn.execute("DELETE FROM hd_plates WHERE deposit_id=?", (deposit_id,))
             self._conn.execute("DELETE FROM deposits WHERE id=?", (deposit_id,))
 
     def add_notification(self, deposit_id: int, channel: str, ok: bool, error: str | None, at: datetime) -> None:
@@ -688,6 +702,31 @@ class DepositRepository:
                 "SELECT side, data FROM plate_calibration WHERE camera_id=?", (camera_id,)
             ).fetchall()
         return {r[0]: SideCalibration(**json.loads(r[1])) for r in rows}
+
+    def save_hd_plate(self, deposit_id: int, row: dict, at) -> None:
+        cols = ("status", "pattern", "fmt", "frames", "readings", "agree", "level", "reason", "crop_path")
+        with self._lock, self._conn:
+            self._conn.execute(
+                f"INSERT OR REPLACE INTO hd_plates (deposit_id, {', '.join(cols)}, created_at)"
+                f" VALUES (?, {', '.join('?' * len(cols))}, ?)",
+                (deposit_id, *(row.get(c) for c in cols), _iso(at)),
+            )
+
+    def hd_plate(self, deposit_id: int) -> dict | None:
+        with self._lock:
+            r = self._conn.execute("SELECT * FROM hd_plates WHERE deposit_id=?", (deposit_id,)).fetchone()
+        return dict(r) if r else None
+
+    def deposits_for_hd(self, since, until) -> list:
+        """Dépôts confirmés entre since et until, sans lecture HD : à traiter (spec 018)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM deposits WHERE confirmed_at >= ? AND confirmed_at <= ?"
+                " AND status IN ('confirmed','true_positive','to_review')"
+                " AND id NOT IN (SELECT deposit_id FROM hd_plates) ORDER BY confirmed_at",
+                (_iso(since), _iso(until)),
+            ).fetchall()
+        return [self._from_row(r) for r in rows]
 
     def add_plate_feedback(self, deposit_id: int, plate_id: int | None, verdict: str, user: str, at) -> None:
         with self._lock, self._conn:
