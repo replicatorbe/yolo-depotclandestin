@@ -97,6 +97,18 @@ CREATE TABLE IF NOT EXISTS hd_plates (
     crop_path TEXT,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS exports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    deposit_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    action TEXT NOT NULL,
+    user TEXT NOT NULL,
+    recipients TEXT,
+    sha256 TEXT NOT NULL,
+    ok INTEGER NOT NULL,
+    error TEXT,
+    ts TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS plate_feedback (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     deposit_id INTEGER NOT NULL,
@@ -396,6 +408,7 @@ class DepositRepository:
             self._conn.execute("DELETE FROM plate_access WHERE deposit_id=?", (deposit_id,))
             self._conn.execute("DELETE FROM plate_feedback WHERE deposit_id=?", (deposit_id,))
             self._conn.execute("DELETE FROM hd_plates WHERE deposit_id=?", (deposit_id,))
+            self._conn.execute("DELETE FROM exports WHERE deposit_id=?", (deposit_id,))
             self._conn.execute("DELETE FROM deposits WHERE id=?", (deposit_id,))
 
     def add_notification(self, deposit_id: int, channel: str, ok: bool, error: str | None, at: datetime) -> None:
@@ -727,6 +740,20 @@ class DepositRepository:
                 (_iso(since), _iso(until)),
             ).fetchall()
         return [self._from_row(r) for r in rows]
+
+    def add_export(self, deposit_id: int, kind: str, action: str, user: str, recipients: list[str] | None,
+                   sha256: str, ok: bool, error: str | None, at) -> None:  # fmt: skip
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO exports (deposit_id, kind, action, user, recipients, sha256, ok, error, ts)"
+                " VALUES (?,?,?,?,?,?,?,?,?)",
+                (deposit_id, kind, action, user, ", ".join(recipients or []), sha256, int(ok), error, _iso(at)),
+            )
+
+    def exports_for(self, deposit_id: int) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM exports WHERE deposit_id=? ORDER BY id", (deposit_id,)).fetchall()
+        return [dict(r) for r in rows]
 
     def add_plate_feedback(self, deposit_id: int, plate_id: int | None, verdict: str, user: str, at) -> None:
         with self._lock, self._conn:

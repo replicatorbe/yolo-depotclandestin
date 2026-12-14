@@ -195,6 +195,16 @@ class MilestoneConfig(BaseModel):
     config_path: str | None = None  # ConfigurationDataset.xml du serveur d'enregistrement (catalogue, lecture seule)
 
 
+class ExportsConfig(BaseModel):
+    """Dossier de constat (spec 019) : PDF « travaux » (sans donnée personnelle) et « police » (complet).
+    L'envoi utilise le serveur SMTP des notifications (notifications.email)."""
+
+    site_name: str = Field("", description="en-tête des dossiers, ex. « Commune de … — service environnement »")
+    recipients: dict[str, list[str]] = Field(default_factory=dict, description="{travaux: [...], police: [...]}")
+    max_attachment_mb: float = Field(15, gt=0, description="au-delà, l'archive police n'est pas jointe")
+    include_video: bool = True
+
+
 class HdPlateConfig(BaseModel):
     """Lecture de plaque sur l'enregistrement HD de la caméra du dépôt (spec 018) : lecteur local (fast-alpr,
     extra « alpr »), enregistrements lus comme pour le contrôle croisé (crosscheck.milestone)."""
@@ -242,6 +252,7 @@ class AppConfig(BaseModel):
     plates: PlatesConfig = PlatesConfig()
     crosscheck: CrosscheckConfig = CrosscheckConfig()
     hd_plate: HdPlateConfig = HdPlateConfig()
+    exports: ExportsConfig = ExportsConfig()
     monitoring: MonitoringConfig = MonitoringConfig()
     cameras: list[CameraConfig] = Field(min_length=1)
 

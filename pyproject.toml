@@ -16,6 +16,7 @@ dependencies = [
     "pydantic>=2.6",
     "pyyaml>=6.0",
     "httpx>=0.27",
+    "reportlab>=4",  # dossier de constat PDF (licence BSD)
 ]
 
 [project.optional-dependencies]
