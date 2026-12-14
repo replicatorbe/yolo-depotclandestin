@@ -91,3 +91,21 @@ def test_spurious_short_track_is_not_the_author():
         tr.update([], at(85 + i))
     a = author_for(tr, region, appeared_at=at(82))
     assert a is not None and len(a.track.points) == 15
+
+
+def test_vehicle_is_the_parked_one_not_a_passing_car():
+    """Cas réel : la personne sort d'une voiture garée près de l'objet pendant qu'une autre passe sur la route."""
+    tr = Tracker(max_missing_s=3)
+    region = BBox(560, 230, 600, 260)
+    for i in range(30):
+        dets = [car(420, 170)]  # voiture garée devant les bulles, d'où sort la personne
+        if 5 <= i < 20:
+            dets.append(person(500 + 5 * (i - 5), 160))  # va de la portière à l'objet
+        if 4 <= i < 9:
+            dets.append(car(-100 + 150 * (i - 4), 380))  # voiture de passage, juste en contrebas sur la route
+        tr.update(dets, at(60 + i))
+    for i in range(5):
+        tr.update([], at(90 + i))
+    a = author_for(tr, region, appeared_at=at(80), link_window_s=60)
+    assert a is not None and a.track.kind == DetectionKind.PERSON
+    assert a.vehicle is not None and a.vehicle.points[0][1].x1 == 420  # la garée, pas celle qui passe

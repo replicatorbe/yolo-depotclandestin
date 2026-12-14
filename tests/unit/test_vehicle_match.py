@@ -123,3 +123,36 @@ def test_stress_random_traffic_never_wrongly_identified():
         if v.level == "identifié":
             assert v.best.read.text == target, (v.best.evidence, target)
     assert stats["identifié"] > 250  # l'aller-retour suffit dans la majorité des cas
+
+
+def test_agent_designates_the_parked_vehicle_of_a_recorded_deposit(tmp_path):
+    """Cas réel : le suivi avait lié une voiture de passage ; l'agent désigne la voiture garée, le verdict suit."""
+    from depotwatch.models.domain import Deposit, DepositStatus
+    from depotwatch.models.repository import DepositRepository
+    from depotwatch.services.evidence import EvidenceStore
+    from depotwatch.services.reidentify import candidate_vehicles, reidentify
+
+    repo = DepositRepository(tmp_path / "db.sqlite3")
+    store = EvidenceStore(tmp_path / "ev")
+    cfg = PlatesConfig(offset_s=13, tolerance_s=20, direction=2)
+    dep = Deposit(
+        "cam1", DepositStatus.TRUE_POSITIVE, at(100), at(400), [0.5, 0.3, 0.6, 0.4], 0.007, at(400),
+        visit_start=at(0), visit_end=at(150),
+        verification="auteur probable : personne · véhicule : aucun (pas de véhicule lié ou pas de plaque compatible)",
+        plate_verdict="aucun",
+    )  # fmt: skip
+    repo.add(dep)
+    repo.add_departure("cam1", at(98), "droite", at(94), "car")  # voiture de passage
+    repo.add_departure("cam1", at(144), "gauche", at(0), "car")  # voiture garée de l'auteur
+    for read in (r(-12, "1AAA001", 3), r(157, "1AAA001", 2), r(90, "1BBB002", 2)):
+        repo.add_plate(read)
+    cands = candidate_vehicles(repo, dep)
+    assert [c["side"] for c in cands] == ["droite", "gauche"] and all("text" not in c for c in cands)
+    v = reidentify(repo, store, cfg, dep, cands[1]["id"])
+    assert v.level == "identifié" and v.best.read.text == "1AAA001"
+    again = repo.get(dep.id)
+    assert again.plate_verdict == "identifié" and "1AAA001" not in again.verification
+    assert "véhicule : aucun" not in again.verification and "désigné par un agent" in again.verification
+    assert repo.deposit_plates(dep.id)[0]["read"].text == "1AAA001"
+    with pytest.raises(ValueError):
+        reidentify(repo, store, cfg, dep, 9999)

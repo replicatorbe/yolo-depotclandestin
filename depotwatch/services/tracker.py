@@ -178,14 +178,23 @@ def author_for(
     vehicle = None
     if track.kind == DetectionKind.PERSON:
         size = max(track.best_box.width, track.best_box.height) if track.best_box else 50
+        persons = list(track.points)[:: max(1, len(track.points) // 20)]
+        best_v: tuple | None = None
         for v in tracker.all_tracks():
             if v.kind != DetectionKind.VEHICLE or v.last < track.first or v.first > track.last:
                 continue
-            if any(
-                _center_dist(vb, pb) <= 1.5 * size + max(vb.width, vb.height) / 2
+            # écart relatif à la taille du véhicule : < 0 = assez proche pour que la personne en soit sortie
+            gap = min(
+                _center_dist(vb, pb) - 1.5 * size - max(vb.width, vb.height) / 2
                 for _, vb in list(v.points)[:: max(1, len(v.points) // 20)]
-                for _, pb in list(track.points)[:: max(1, len(track.points) // 20)]
-            ):
-                vehicle = v
-                break
+                for _, pb in persons
+            )
+            if gap > 0:
+                continue
+            # le véhicule de la personne reste près d'elle (souvent garé) ; une voiture de passage ne fait que croiser
+            together = (min(v.last, track.last) - max(v.first, track.first)).total_seconds()
+            key = (-round(gap / size), together)  # le plus proche d'abord, puis la plus longue présence commune
+            if best_v is None or key > best_v[0]:
+                best_v = (key, v)
+        vehicle = best_v[1] if best_v else None
     return Author(track, contact, vehicle)

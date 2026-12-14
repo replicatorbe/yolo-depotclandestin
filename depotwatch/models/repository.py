@@ -572,6 +572,10 @@ class DepositRepository:
             )
         return [_plate_from_row(r) for r in rows]
 
+    def unlink_plates(self, deposit_id: int) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM deposit_plates WHERE deposit_id=?", (deposit_id,))
+
     def link_plates(self, deposit_id: int, links) -> None:
         with self._lock, self._conn:
             self._conn.executemany(
@@ -634,6 +638,19 @@ class DepositRepository:
         with self._lock:
             rows = self._conn.execute(sql + " ORDER BY ts", args).fetchall()
         return [_dt(r[0]) for r in rows]
+
+    def departures_detail(self, t1, t2, camera_id: str) -> list[dict]:
+        """Véhicules repartis entre t1 et t2 (identifiant, arrivée, départ, côté, type) : jamais de plaque."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, arrival_ts, ts, side, label FROM vehicle_departures"
+                " WHERE ts >= ? AND ts <= ? AND camera_id = ? ORDER BY ts",
+                (_iso(t1), _iso(t2), camera_id),
+            ).fetchall()
+        return [
+            {"id": r[0], "arrival": _dt(r[1]) if r[1] else None, "departure": _dt(r[2]), "side": r[3], "label": r[4]}
+            for r in rows
+        ]
 
     def purge_departures(self, cutoff) -> None:
         with self._lock, self._conn:

@@ -511,6 +511,46 @@ def cmd_plate_scenarios(args: argparse.Namespace) -> int:
     return 1 if rep["wrong"] else 0
 
 
+def cmd_identify_vehicle(args: argparse.Namespace) -> int:
+    """Véhicule de l'auteur désigné par l'agent : recalcul du verdict de plaque d'un dépôt enregistré."""
+    from depotwatch.models.repository import DepositRepository
+    from depotwatch.services.evidence import EvidenceStore
+    from depotwatch.services.reidentify import candidate_vehicles, reidentify
+    from depotwatch.services.vehicle_match import verdict_summary
+
+    cfg = load_config(args.config)
+    repo = DepositRepository(cfg.db_path)
+    dep = repo.get(args.deposit)
+    if dep is None:
+        print(f"dépôt {args.deposit} introuvable")
+        return 1
+    cands = candidate_vehicles(repo, dep)
+    if args.vehicle is None:
+        if not args.all:  # la voiture de l'auteur s'arrête ; le trafic de passage traverse en quelques secondes
+            cands = [c for c in cands if c["arrival"] and (c["departure"] - c["arrival"]).total_seconds() >= 20]
+        print(
+            f"dépôt #{dep.id}, apparu {dep.appeared_at.astimezone():%d/%m %H:%M:%S} — véhicules arrêtés autour"
+            + (" (tous)" if args.all else " (--all : aussi le trafic de passage)")
+            + " :"
+        )
+        for c in cands:
+            arr = f"{c['arrival'].astimezone():%H:%M:%S}" if c["arrival"] else "?"
+            print(
+                f"  {c['id']:>6}  arrivé {arr}  reparti {c['departure'].astimezone():%H:%M:%S}  "
+                f"côté {c['side'] or '?':7} {c['label'] or ''}"
+            )
+        print("puis : depotwatch identify-vehicle", dep.id, "--vehicle <id> [--arrival HH:MM:SS]")
+        return 0
+    arrival = None
+    if args.arrival:
+        h, mi, se = (int(x) for x in args.arrival.split(":"))
+        arrival = dep.appeared_at.astimezone().replace(hour=h, minute=mi, second=se, microsecond=0)
+    v = reidentify(repo, EvidenceStore(cfg.evidence_dir), cfg.plates, dep, args.vehicle, arrival)
+    print(verdict_summary(v))  # la plaque se consulte sur la fiche (consultation tracée)
+    repo.close()
+    return 0
+
+
 def cmd_crosscheck(args: argparse.Namespace) -> int:
     from datetime import date as _date
 
@@ -763,6 +803,13 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--retry-wait", type=float, default=600, help="attente avant une passe de rattrapage (s)")
     pr.add_argument("--judge-min", type=float, default=0.35, help="score minimal du juge (ombres, reflets écartés)")
     pr.set_defaults(func=cmd_prospect)
+
+    iv = sub.add_parser("identify-vehicle", help="désigner le véhicule de l'auteur d'un dépôt (plaque)")
+    iv.add_argument("deposit", type=int)
+    iv.add_argument("--vehicle", type=int, help="identifiant du véhicule (sans : liste des véhicules)")
+    iv.add_argument("--all", action="store_true", help="lister aussi les véhicules de passage")
+    iv.add_argument("--arrival", help="heure d'arrivée réelle HH:MM:SS (si le suivi l'a coupé en deux)")
+    iv.set_defaults(func=cmd_identify_vehicle)
 
     cc = sub.add_parser("crosscheck", help="contrôle croisé d'une journée (dépôts manqués en direct)")
     cc.add_argument("--date", required=True, help="AAAA-MM-JJ")
