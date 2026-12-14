@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from depotwatch.config import PlatesConfig
+from depotwatch.services.plate_calibration import SideCalibration
 from depotwatch.services.plates import copy_to_deposit
 from depotwatch.services.vehicle_match import VehicleVisit, Verdict, match_vehicle, verdict_summary
 
@@ -32,14 +33,22 @@ def reidentify(repo, store, cfg: PlatesConfig, deposit, departure_id: int, arriv
     dep = next((d for d in candidate_vehicles(repo, deposit) if d["id"] == departure_id), None)
     if dep is None:
         raise ValueError(f"véhicule {departure_id} : pas reparti pendant la visite du dépôt {deposit.id}")
-    visit = VehicleVisit(arrival or dep["arrival"] or dep["departure"], dep["departure"], dep["label"])
+    visit = VehicleVisit(
+        arrival or dep["arrival"] or dep["departure"], dep["departure"], dep["label"], side=dep["side"]
+    )
     reads = repo.plates_between(
         visit.arrival - timedelta(seconds=900), visit.departure + timedelta(seconds=cfg.offset_s + cfg.tolerance_s + 60)
     )
-    departures = repo.departures_between(
-        visit.departure - timedelta(seconds=90), visit.departure + timedelta(seconds=90), deposit.camera_id
+    departures = [
+        (d["departure"], d["side"])
+        for d in repo.departures_detail(
+            visit.departure - timedelta(seconds=90), visit.departure + timedelta(seconds=90), deposit.camera_id
+        )
+    ]
+    side_cal = repo.plate_calibration(deposit.camera_id).get(dep["side"]) or SideCalibration(
+        dep["side"] or "?", None, 0.0, 0.0, 0.0, 0.0, 0, False, "calage pas encore calculé"
     )
-    verdict = match_vehicle(visit, reads, departures, cfg, {})
+    verdict = match_vehicle(visit, reads, departures, cfg, {}, side_cal=side_cal)
     repo.unlink_plates(deposit.id)
     if verdict.matches:
         repo.link_plates(

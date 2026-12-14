@@ -114,6 +114,7 @@ class CameraController:
         self.plates_cfg = plates  # None : lecture de plaques désactivée
         self._clip_threads: list[threading.Thread] = []
         self._departed: set[int] = set()
+        self._cal_cache: tuple[float, dict] | None = None
         self.judge_accept, self.judge_reject = judge_thresholds[0], judge_thresholds[1]
         self.judge_link_min = judge_thresholds[2] if len(judge_thresholds) > 2 else 0.0
         self._started_at: datetime | None = None
@@ -475,12 +476,26 @@ class CameraController:
             if t.id in self._departed or t.kind != DetectionKind.VEHICLE or len(t.points) < 3:
                 continue
             self._departed.add(t.id)
-            w = self.monitor.size[0] if self.monitor else 1
-            cx = (t.box.x1 + t.box.x2) / 2
-            side = "gauche" if cx < w * 0.2 else ("droite" if cx > w * 0.8 else "bas")
-            self.repo.add_departure(self.cfg.id, t.last, side, t.first, t.main_label)
+            self.repo.add_departure(self.cfg.id, t.last, self._exit_side(t), t.first, t.main_label)
         if len(self._departed) > 10000:
             self._departed = {t.id for t in self.tracker.all_tracks()}
+
+    def _exit_side(self, track) -> str:
+        """Côté par lequel le véhicule quitte l'image (dernière position) : gauche, droite ou bas."""
+        w = self.monitor.size[0] if self.monitor else 1
+        cx = (track.box.x1 + track.box.x2) / 2
+        return "gauche" if cx < w * 0.2 else ("droite" if cx > w * 0.8 else "bas")
+
+    def _side_calibration(self, side: str):
+        """Calage du côté (recalculé chaque nuit, relu au plus une fois par heure) ; non calé par défaut."""
+        from depotwatch.services.plate_calibration import SideCalibration
+
+        now = time.monotonic()
+        if self._cal_cache is None or now - self._cal_cache[0] > 3600:
+            self._cal_cache = (now, self.repo.plate_calibration(self.cfg.id))
+        return self._cal_cache[1].get(side) or SideCalibration(
+            side, None, 0.0, 0.0, 0.0, 0.0, 0, False, "calage pas encore calculé"
+        )
 
     def _identify_vehicle(self, author):
         """Verdict d'identification du véhicule lié au dépôt (spec 011) ; None si la fonction est désactivée."""
@@ -495,10 +510,14 @@ class CameraController:
         reads = self.repo.plates_between(
             vehicle.first - timedelta(seconds=900), vehicle.last + timedelta(seconds=c.offset_s + c.tolerance_s + 60)
         )
-        departures = self.repo.departures_between(
-            vehicle.last - timedelta(seconds=90), vehicle.last + timedelta(seconds=90), self.cfg.id
-        )
-        visit = VehicleVisit(vehicle.first, vehicle.last, vehicle.main_label, self._track_color(vehicle))
+        departures = [
+            (d["departure"], d["side"])
+            for d in self.repo.departures_detail(
+                vehicle.last - timedelta(seconds=90), vehicle.last + timedelta(seconds=90), self.cfg.id
+            )
+        ]
+        side = self._exit_side(vehicle)
+        visit = VehicleVisit(vehicle.first, vehicle.last, vehicle.main_label, self._track_color(vehicle), side)
         infos = {}
         lo = vehicle.last + timedelta(seconds=c.offset_s - c.tolerance_s)
         hi = vehicle.last + timedelta(seconds=c.offset_s + c.tolerance_s)
@@ -509,7 +528,7 @@ class CameraController:
                     dets = [d for d in self.detector.detect(img) if d.kind == DetectionKind.VEHICLE]
                     big = max(dets, key=lambda d: d.bbox.area) if dets else None
                     infos[r.car_id] = ReadInfo(big.label if big else None, color_signature(img))
-        return match_vehicle(visit, reads, departures, c, infos)
+        return match_vehicle(visit, reads, departures, c, infos, side_cal=self._side_calibration(side))
 
     def _track_color(self, track):
         """Couleur du véhicule au meilleur instant (image du tampon), None si noir et blanc ou indisponible."""

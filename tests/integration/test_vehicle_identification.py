@@ -34,6 +34,11 @@ def test_parked_car_plate_identified_among_simultaneous_traffic(tmp_path):
     app = Application(cfg, detector=CarDetector(), sources={"cam1": object()})
     ctrl = app.cameras["cam1"]
     repo = app.repo
+    from depotwatch.services.plate_calibration import SideCalibration
+
+    repo.save_plate_calibration(  # calage par côté (spec 017) : sens 2, 13 s après la sortie, ± 4 s
+        "cam1", {s: SideCalibration(s, 2, 13.0, 4.0, 0.6, 0.02, 300, True) for s in ("gauche", "droite", "bas")}, T0
+    )
     reads = [
         ("1", 10 - 12, "1AAA001", 3),
         ("2", 40 + 13, "1AAA001", 2),

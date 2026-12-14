@@ -77,6 +77,21 @@ CREATE TABLE IF NOT EXISTS plate_access (
     user TEXT NOT NULL,
     ts TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS plate_calibration (
+    camera_id TEXT NOT NULL,
+    side TEXT NOT NULL,
+    data TEXT NOT NULL,
+    computed_at TEXT NOT NULL,
+    PRIMARY KEY (camera_id, side)
+);
+CREATE TABLE IF NOT EXISTS plate_feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    deposit_id INTEGER NOT NULL,
+    plate_id INTEGER,
+    verdict TEXT NOT NULL CHECK (verdict IN ('ok','wrong','none')),
+    user TEXT NOT NULL,
+    ts TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_departures_ts ON vehicle_departures(ts);
 CREATE INDEX IF NOT EXISTS idx_departures_arrival ON vehicle_departures(arrival_ts);
 CREATE INDEX IF NOT EXISTS idx_plate_access_dep ON plate_access(deposit_id);
@@ -366,6 +381,7 @@ class DepositRepository:
         with self._lock, self._conn:
             self._conn.execute("DELETE FROM deposit_plates WHERE deposit_id=?", (deposit_id,))
             self._conn.execute("DELETE FROM plate_access WHERE deposit_id=?", (deposit_id,))
+            self._conn.execute("DELETE FROM plate_feedback WHERE deposit_id=?", (deposit_id,))
             self._conn.execute("DELETE FROM deposits WHERE id=?", (deposit_id,))
 
     def add_notification(self, deposit_id: int, channel: str, ok: bool, error: str | None, at: datetime) -> None:
@@ -655,6 +671,47 @@ class DepositRepository:
     def purge_departures(self, cutoff) -> None:
         with self._lock, self._conn:
             self._conn.execute("DELETE FROM vehicle_departures WHERE ts < ?", (_iso(cutoff),))
+
+    def save_plate_calibration(self, camera_id: str, cals: dict, at) -> None:
+        with self._lock, self._conn:
+            for side, c in cals.items():
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO plate_calibration (camera_id, side, data, computed_at) VALUES (?,?,?,?)",
+                    (camera_id, side, json.dumps(c.to_dict()), _iso(at)),
+                )
+
+    def plate_calibration(self, camera_id: str) -> dict:
+        from depotwatch.services.plate_calibration import SideCalibration
+
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT side, data FROM plate_calibration WHERE camera_id=?", (camera_id,)
+            ).fetchall()
+        return {r[0]: SideCalibration(**json.loads(r[1])) for r in rows}
+
+    def add_plate_feedback(self, deposit_id: int, plate_id: int | None, verdict: str, user: str, at) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO plate_feedback (deposit_id, plate_id, verdict, user, ts) VALUES (?,?,?,?,?)",
+                (deposit_id, plate_id, verdict, user, _iso(at)),
+            )
+
+    def plate_feedback(self, deposit_id: int) -> dict[int | None, str]:
+        """Dernier avis de l'agent par plaque (None : « aucune de ces plaques »)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT plate_id, verdict FROM plate_feedback WHERE deposit_id=? ORDER BY id", (deposit_id,)
+            ).fetchall()
+        return {r[0]: r[1] for r in rows}
+
+    def plate_feedback_stats(self) -> dict:
+        """Fiabilité mesurée : plaques confirmées / rejetées par les agents (dernier avis par dépôt et plaque)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT verdict, COUNT(*) FROM plate_feedback f WHERE id = (SELECT MAX(id) FROM plate_feedback g"
+                " WHERE g.deposit_id=f.deposit_id AND g.plate_id IS f.plate_id) GROUP BY verdict"
+            ).fetchall()
+        return {"ok": 0, "wrong": 0, "none": 0, **{r[0]: r[1] for r in rows}}
 
     def log_plate_access(self, deposit_id: int, user: str, at) -> None:
         with self._lock, self._conn:

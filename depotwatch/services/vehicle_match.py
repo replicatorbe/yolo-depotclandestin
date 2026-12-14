@@ -63,6 +63,7 @@ class VehicleVisit:
     departure: datetime
     label: str | None = None
     color: tuple[float, float, float] | None = None
+    side: str | None = None  # côté de sortie de l'image des bulles (gauche, droite, bas)
 
 
 @dataclass(slots=True)
@@ -84,6 +85,7 @@ class Verdict:
     level: str  # identifié | probable | incertain | aucun
     best: Match | None
     matches: list[Match]
+    reason: str = ""
 
 
 def _arrival_window(visit: VehicleVisit, cfg: PlatesConfig) -> tuple[datetime, datetime]:
@@ -101,10 +103,29 @@ def _opposite(direction: int | None, cfg: PlatesConfig, ref: int | None) -> bool
 
 
 def match_vehicle(
-    visit: VehicleVisit | None, reads: list, departures: list[datetime], cfg: PlatesConfig, infos: dict[str, ReadInfo]
+    visit: VehicleVisit | None,
+    reads: list,
+    departures: list,
+    cfg: PlatesConfig,
+    infos: dict[str, ReadInfo],
+    side_cal=None,
 ) -> Verdict:
+    """`departures` : heures de départ, ou couples (heure, côté). `side_cal` : calage du côté de sortie du
+    véhicule (spec 017) ; s'il est fourni, la plaque n'est cherchée que dans sa fenêtre étroite et son sens,
+    et un côté non calé ne donne jamais mieux que « incertain »."""
     if visit is None:
-        return Verdict("aucun", None, [])
+        return Verdict("aucun", None, [], "pas de véhicule lié au dépôt")
+    sided = [d if isinstance(d, tuple) else (d, None) for d in departures]
+    departures = [d for d, _ in sided]
+    calibrated = side_cal is not None and side_cal.ok
+    if calibrated:
+        cfg = cfg.model_copy(
+            update={
+                "offset_s": side_cal.offset_s,
+                "tolerance_s": side_cal.half_window_s,
+                "direction": side_cal.direction,
+            }
+        )
     dep_lo = visit.departure + timedelta(seconds=cfg.offset_s - cfg.tolerance_s)
     dep_hi = visit.departure + timedelta(seconds=cfg.offset_s + cfg.tolerance_s)
     cands = [
@@ -113,7 +134,18 @@ def match_vehicle(
         if dep_lo <= r.ts <= dep_hi and (cfg.direction is None or r.direction is None or r.direction == cfg.direction)
     ]
     if not cands:
-        return Verdict("aucun", None, [])
+        why = "aucune lecture de plaque au départ du véhicule"
+        if calibrated:
+            why += f" (ce côté est lu pour {round(side_cal.coverage * 100)} % des véhicules)"
+        return Verdict("aucun", None, [], why)
+    # autres véhicules sortis du même côté au même moment : leurs plaques tombent dans la même fenêtre
+    competing = [
+        d
+        for d, sd in sided
+        if d != visit.departure
+        and (sd is None or visit.side is None or sd == visit.side)
+        and abs((d - visit.departure).total_seconds()) <= 2 * cfg.tolerance_s
+    ]
     a_lo, a_hi = _arrival_window(visit, cfg)
 
     # ordre de passage : rang du départ du véhicule parmi les départs voisins, rang des lectures au départ
@@ -190,10 +222,17 @@ def match_vehicle(
     contradicted = best.evidence["type"] == "✗" or best.evidence["couleur"] == "✗"
     order_against = best.evidence["ordre"] == "✗"
     exact_rt = [m for m in matches if m.evidence["aller_retour"] == "✓"]
+    weak = contradicted or order_against or best.evidence["aller_retour"] == "✗"
+    if side_cal is not None and not calibrated:
+        return Verdict("incertain", best, matches, f"côté de sortie non calé ({side_cal.reason or 'inconnu'})")
     if len(exact_rt) == 1 and exact_rt[0] is best and not contradicted and not order_against:
         return Verdict("identifié", best, matches)
+    if calibrated:  # fenêtre étroite : une seule lecture, aucun autre véhicule sorti au même moment
+        if len(matches) == 1 and not competing and not weak:
+            return Verdict("probable", best, matches)
+        why = "plusieurs lectures dans la fenêtre" if len(matches) > 1 else "autre véhicule sorti au même moment"
+        return Verdict("incertain", best, matches, why if not weak else "indice contraire")
     second = matches[1].score if len(matches) > 1 else -math.inf
-    weak = contradicted or order_against or best.evidence["aller_retour"] == "✗"
     if not weak and best.score - second >= MARGIN:
         return Verdict("probable", best, matches)
     return Verdict("incertain", best, matches)
@@ -202,7 +241,7 @@ def match_vehicle(
 def verdict_summary(v: Verdict) -> str:
     """Résumé SANS plaque (journaux, notifications)."""
     if v.level == "aucun":
-        return "véhicule : aucun (pas de véhicule lié ou pas de plaque compatible)"
+        return f"véhicule : aucun ({v.reason or 'pas de véhicule lié ou pas de plaque compatible'})"
     n = len(v.matches)
     why = []
     if v.best is not None:
@@ -216,4 +255,6 @@ def verdict_summary(v: Verdict) -> str:
         if e.get("couleur") == "✓":
             why.append("couleur")
     detail = f" ({', '.join(why)})" if why and v.level in ("identifié", "probable") else ""
+    if v.level == "incertain":  # aucune plaque retenue : les lectures restent consultables, non attribuées
+        return f"véhicule : incertain ({v.reason or 'indices insuffisants'}) — aucune plaque retenue"
     return f"véhicule : {v.level}{detail} — {n} candidat{'s' if n > 1 else ''}, voir la fiche"
