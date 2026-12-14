@@ -253,10 +253,15 @@ def test_smb_reconnects_after_network_error(monkeypatch):
             d, self.data = self.data[:n], self.data[n:]
             return d
 
-    def open_file(path, mode="rb"):
+    from smbprotocol.exceptions import SMBAuthenticationError
+
+    def open_file(path, mode="rb", username=None, password=None):
         calls["open"] += 1
+        assert (username, password) == ("u", "p")  # jamais de session anonyme après une coupure
         if calls["open"] == 1:
             raise OSError(49, "Can't assign requested address")
+        if calls["open"] == 2:
+            raise SMBAuthenticationError("session perdue")
         return File()
 
     fake = types.SimpleNamespace(
@@ -268,4 +273,4 @@ def test_smb_reconnects_after_network_error(monkeypatch):
     monkeypatch.setattr(sources.time, "sleep", lambda s: None)
     fs = sources.SmbFS("srv", "u", "p")
     assert fs.read_head("x", 4) == b"abcd"
-    assert calls == {"open": 2, "reset": 1, "register": 2}
+    assert calls == {"open": 3, "reset": 2, "register": 3}
