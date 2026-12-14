@@ -607,9 +607,18 @@ def cmd_prospect(args: argparse.Namespace) -> int:
             + (f", {r.errors} erreur(s)" if r.errors else ""),
             flush=True,
         )
+        return r.errors
 
-    with ThreadPoolExecutor(max(1, min(args.workers, 3))) as ex:  # le serveur SMB refuse au-delà de 3 lectures
-        list(ex.map(run, cams))
+    todo = cams
+    for attempt in range(max(1, args.passes)):
+        if attempt:  # coupure réseau (VPN…) : on attend puis on reprend les seuls jours en erreur
+            print(f"{len(todo)} caméra(s) avec des jours en erreur : nouvelle passe dans {args.retry_wait:.0f} s")
+            time.sleep(args.retry_wait)
+        with ThreadPoolExecutor(max(1, min(args.workers, 3))) as ex:  # le serveur SMB refuse au-delà de 3 lectures
+            errors = list(ex.map(run, todo))
+        todo = [c for c, e in zip(todo, errors, strict=True) if e]
+        if not todo:
+            break
     for r in app.repo.prospect_ranking()[:15]:
         print(
             f"{r['name']:45.45} {r['per_day'] if r['per_day'] is not None else '—':>6} objet(s)/jour "
@@ -750,6 +759,8 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--width", type=int, default=1280, help="largeur d'analyse (petits dépôts sur vue large)")
     pr.add_argument("--include-lpr", action="store_true", help="inclure les caméras de lecture de plaques")
     pr.add_argument("--workers", type=int, default=3)
+    pr.add_argument("--passes", type=int, default=4, help="passes de rattrapage des jours en erreur")
+    pr.add_argument("--retry-wait", type=float, default=600, help="attente avant une passe de rattrapage (s)")
     pr.add_argument("--judge-min", type=float, default=0.35, help="score minimal du juge (ombres, reflets écartés)")
     pr.set_defaults(func=cmd_prospect)
 

@@ -274,3 +274,47 @@ def test_smb_reconnects_after_network_error(monkeypatch):
     fs = sources.SmbFS("srv", "u", "p")
     assert fs.read_head("x", 4) == b"abcd"
     assert calls == {"open": 3, "reset": 2, "register": 3}
+
+
+def test_prospect_rattrape_les_jours_en_erreur(monkeypatch, tmp_path):
+    import types
+
+    """Coupure VPN pendant la nuit : une passe de rattrapage reprend les seules caméras en erreur."""
+    import depotwatch.__main__ as main_mod
+    import depotwatch.app as app_mod
+    import depotwatch.sites.catalog as catalog_mod
+    import depotwatch.sites.prospect as prospect_mod
+    from depotwatch.sites.catalog import CatalogCamera
+    from depotwatch.sites.prospect import ProspectResult
+
+    cams = [CatalogCamera(f"dev{i}", "t", f"Cam {i}", "hw", "http://h/", "m", 0, True, False) for i in range(2)]
+    cfg = types.SimpleNamespace(
+        crosscheck=types.SimpleNamespace(
+            milestone=types.SimpleNamespace(root=str(tmp_path), username=None, password=None)
+        ),
+        cameras=[],
+        data_dir=tmp_path,
+    )
+
+    class FakeApp:
+        def __init__(self, *a, **k):
+            self.detector = None
+            self.repo = types.SimpleNamespace(prospect_ranking=lambda: [], close=lambda: None)
+
+        def _judge_scorer(self):
+            return None
+
+    calls = []
+
+    def fake_prospect(cam, *a, **k):
+        calls.append(cam.device_id)
+        failed = cam.device_id == "dev1" and calls.count("dev1") == 1
+        return ProspectResult(frames=10, proposals=0, errors=1 if failed else 0)
+
+    monkeypatch.setattr(main_mod, "load_config", lambda p: cfg)
+    monkeypatch.setattr(catalog_mod, "load_catalog", lambda m: cams)
+    monkeypatch.setattr(app_mod, "Application", FakeApp)
+    monkeypatch.setattr(prospect_mod, "prospect_camera", fake_prospect)
+    monkeypatch.setattr(main_mod.time, "sleep", lambda s: None)
+    assert main_mod.main(["prospect", "--days", "1", "--retry-wait", "0"]) == 0
+    assert sorted(calls) == ["dev0", "dev1", "dev1"]
