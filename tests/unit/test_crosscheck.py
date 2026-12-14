@@ -196,3 +196,24 @@ def test_crosscheck_page_and_api(tmp_path):
     data = client.get("/api/crosscheck").json()
     assert data["runs"][0]["missed"] == 1 and "recall" in data["estimate"]
     repo.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg absent")
+@pytest.mark.parametrize(("encoder", "codec"), [("libx264", "h264"), ("libx265", "hevc")])
+def test_first_frame_h264_and_h265(encoder, codec):
+    """Certaines caméras enregistrent en H.265 : le format est reconnu au flux, derrière un en-tête de bloc."""
+    from depotwatch.crosscheck.sources import first_frame, video_codec
+
+    fmt = "h264" if codec == "h264" else "hevc"
+    r = subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=4", "-t", "1", "-c:v", encoder]
+        + (["-x265-params", "log-level=none"] if codec == "hevc" else [])
+        + ["-f", fmt, "pipe:1"],
+        capture_output=True,
+    )
+    if r.returncode or not r.stdout:
+        pytest.skip(f"encodeur {encoder} absent")
+    raw = b"\x00" * 40 + r.stdout  # en-tête de bloc avant le flux
+    assert video_codec(raw) == codec
+    img = first_frame(raw)
+    assert img is not None and img.shape[:2] == (240, 320)

@@ -160,6 +160,19 @@ def truncated(img: np.ndarray) -> bool:
     return vertical < 0.3 and horizontal > 1.0
 
 
+def video_codec(data: bytes) -> str:
+    """H.264 ou H.265 d'après la première unité NAL de paramètres (VPS/SPS) trouvée dans le flux."""
+    i = data.find(b"\x00\x00\x01")
+    while 0 <= i < len(data) - 3:
+        b = data[i + 3]
+        if (b >> 1) & 0x3F in (32, 33) and b & 0x81 == 0:  # VPS / SPS H.265 (bit interdit et poids fort à zéro)
+            return "hevc"
+        if b & 0x1F == 7:  # SPS H.264
+            return "h264"
+        i = data.find(b"\x00\x00\x01", i + 3)
+    return "h264"
+
+
 def first_frame(h264: bytes) -> np.ndarray | None:
     exe = shutil.which("ffmpeg")
     if not exe:
@@ -170,7 +183,7 @@ def first_frame(h264: bytes) -> np.ndarray | None:
             "-v",
             "quiet",
             "-f",
-            "h264",
+            video_codec(h264[:65536]),  # certaines caméras enregistrent en H.265
             "-i",
             "pipe:0",
             "-frames:v",
