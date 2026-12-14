@@ -71,6 +71,11 @@ monitoring:                   # supervision : un message par panne, un au retour
   disk_min_free_pct: 10
   plates_error_after_s: 900
 
+hd_plate:                     # plaque lue sur l'enregistrement HD de la caméra du dépôt (extra « alpr »)
+  enabled: false              # nécessite crosscheck.milestone (lecture seule du VMS) ; cadre légal : voir README
+  delay_s: 180                # attente après la confirmation du dépôt
+  fps: 0.5                    # images lues par seconde d'enregistrement
+
 crosscheck:                   # contrôle croisé nocturne : dépôts manqués en direct, retrouvés dans le VMS
   enabled: false
   hour: 3                     # chaque nuit, contrôle de la veille (rattrapage des deux jours précédents)

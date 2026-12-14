@@ -24,6 +24,7 @@ TO_DIGIT = {v: k for k, v in TO_LETTER.items()} | {"Q": "0", "D": "0", "U": "0"}
 MIN_SHARE = 0.8  # part des lectures qui doivent s'accorder sur un caractère
 MIN_CONF = 0.9  # confiance moyenne minimale de l'OCR sur ce caractère
 MIN_READINGS = 3
+MAX_UNCERTAIN = 2  # au-delà, le motif n'identifie rien
 
 
 @dataclass(slots=True)
@@ -84,8 +85,33 @@ def normalize(text: str, fmt: str | None) -> str:
     return "".join(out)
 
 
+def _distance(a: str, b: str) -> int:
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def main_vehicle(readings: list[PlateReading], max_dist: int = 2) -> list[PlateReading]:
+    """Lectures du véhicule le plus souvent lu : plusieurs véhicules peuvent passer dans le recadrage
+    (voiture plus proche, voiture suivante). Groupes autour des textes les plus fréquents, à 2 caractères près."""
+    counts = Counter(clean(r.text) for r in readings if clean(r.text))
+    groups: list[tuple[str, list[PlateReading]]] = []
+    for text, _ in counts.most_common():
+        for center, members in groups:
+            if _distance(text, center) <= max_dist:
+                members.extend(r for r in readings if clean(r.text) == text)
+                break
+        else:
+            groups.append((text, [r for r in readings if clean(r.text) == text]))
+    return max((m for _, m in groups), key=len) if groups else []
+
+
 def vote(readings: list[PlateReading], min_readings: int = MIN_READINGS) -> HdPlate | None:
-    rs = [r for r in readings if clean(r.text)]
+    rs = main_vehicle(readings)
     if not rs:
         return None
     by_len = Counter(len(clean(r.text)) for r in rs)
@@ -143,16 +169,16 @@ def fuse(hd: HdPlate | None, window_reads: list, all_reads: list) -> HdVerdict:
     """Croise la lecture HD avec la caméra de plaques : au départ (fenêtre calée) puis sur toute la rétention."""
     if hd is None:
         return HdVerdict("aucune", None, reason="plaque non lue sur la vidéo HD")
+    if hd.uncertain > MAX_UNCERTAIN:  # trop peu de caractères sûrs : toute plaque « correspondrait »
+        return HdVerdict("aucune", hd, reason=f"plaque illisible ({hd.uncertain} caractères incertains)")
+    # lectures « autour de la visite » : tout le trafic de la rue y passe, une autre plaque n'y contredit rien
     comp = [r for r in window_reads if compatible(hd.pattern, r.text, hd.fmt)]
-    contra = [r for r in window_reads if not compatible(hd.pattern, r.text, hd.fmt)]
     passages = [r for r in all_reads if compatible(hd.pattern, r.text, hd.fmt) and r not in comp]
     if len(comp) == 1 and hd.agree >= MIN_READINGS and hd.uncertain <= 2:
         return HdVerdict("identifié-2", hd, comp[0], comp, passages, "plaque lue par les deux caméras")
     if len(comp) > 1:
         return HdVerdict("partielle", hd, None, comp, passages, "plusieurs lectures compatibles au départ")
-    if hd.uncertain == 0 and hd.fmt is not None and hd.agree >= MIN_READINGS and not contra:
+    if hd.uncertain == 0 and hd.fmt is not None and hd.agree >= MIN_READINGS:
         return HdVerdict("lue-hd", hd, None, [], passages, f"{hd.agree} images concordantes")
     why = f"{hd.uncertain} caractère(s) incertain(s)" if hd.uncertain else "lecture insuffisante"
-    if contra and not hd.uncertain:
-        why = "la caméra de plaques a lu une autre plaque au départ"
     return HdVerdict("partielle", hd, None, [], passages, why)

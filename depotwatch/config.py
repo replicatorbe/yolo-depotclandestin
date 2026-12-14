@@ -195,6 +195,19 @@ class MilestoneConfig(BaseModel):
     config_path: str | None = None  # ConfigurationDataset.xml du serveur d'enregistrement (catalogue, lecture seule)
 
 
+class HdPlateConfig(BaseModel):
+    """Lecture de plaque sur l'enregistrement HD de la caméra du dépôt (spec 018) : lecteur local (fast-alpr,
+    extra « alpr »), enregistrements lus comme pour le contrôle croisé (crosscheck.milestone)."""
+
+    enabled: bool = False
+    delay_s: float = Field(180, ge=0, description="attente après la confirmation (enregistrement écrit)")
+    max_age_h: float = Field(24, gt=0, description="dépôts plus anciens ignorés par le traitement automatique")
+    fps: float = Field(0.5, gt=0, le=5, description="images lues par seconde d'enregistrement")
+    detector_model: str = "yolo-v9-s-608-license-plate-end2end"
+    ocr_model: str = "cct-s-v2-global-model"
+    min_conf: float = Field(0.3, ge=0, le=1)
+
+
 class CrosscheckConfig(BaseModel):
     """Contrôle croisé nocturne : retrouver dans les enregistrements du VMS les dépôts manqués en direct."""
 
@@ -228,6 +241,7 @@ class AppConfig(BaseModel):
     verification: VerificationConfig = VerificationConfig()
     plates: PlatesConfig = PlatesConfig()
     crosscheck: CrosscheckConfig = CrosscheckConfig()
+    hd_plate: HdPlateConfig = HdPlateConfig()
     monitoring: MonitoringConfig = MonitoringConfig()
     cameras: list[CameraConfig] = Field(min_length=1)
 

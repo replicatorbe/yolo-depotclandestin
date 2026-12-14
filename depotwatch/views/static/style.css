@@ -74,3 +74,4 @@ tr.selected { background: #eef4ff; }
 form.inline { display: inline-flex; gap: .3rem; margin: 0; }
 form.inline .btn { padding: .15rem .5rem; font-size: .85rem; }
 details > summary { cursor: pointer; color: #a15c00; margin: .4rem 0; }
+.plate-hd strong { font-family: ui-monospace, monospace; font-size: 1.4rem; letter-spacing: .08em; margin-right: .6rem; }

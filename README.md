@@ -191,13 +191,42 @@ départ du véhicule relié au dépôt (suivi des acteurs).
   **identifié** (aller-retour exact unique, aucun indice contraire), **probable**, **incertain** ou **aucun** ;
   le système préfère « incertain » à une fausse certitude. `depotwatch plate-scenarios FICHIER.yaml` mesure la
   fiabilité sur des scénarios de référence (0 erreur d'identification exigée).
-- `depotwatch calibrate-plates` déduit les délais (départ et arrivée) et les sens habituels des passages observés.
+- **Calage par côté de sortie** : selon le côté par lequel un véhicule quitte l'image, il passe devant la
+  caméra de plaques dans un sens et à un délai fixes (à ± 2 s près). `depotwatch calibrate-plates [--save]`
+  les mesure (sens, délai, fenêtre, part des véhicules lus) ; le service les recalcule toutes les 6 h. Une plaque
+  n'est cherchée que dans cette fenêtre étroite : un véhicule non lu donne « aucune plaque », jamais la plaque
+  de la voiture suivante. Côté non calé, ou deux véhicules sortis au même moment : au mieux « incertain ».
+- **Avis de l'agent** sur la fiche : « bonne », « mauvaise » ou « aucune de ces plaques » ; une plaque rejetée
+  n'est plus montrée ; la fiabilité mesurée (confirmées / rejetées) est affichée. Les lectures « incertaines »
+  sont repliées et marquées « non attribuées ».
+- `depotwatch identify-vehicle DÉPÔT [--vehicle ID]` : désigner après coup le véhicule de l'auteur (liste des
+  véhicules arrêtés autour du dépôt) et recalculer le verdict.
 - **Discrétion** : la plaque n'apparaît que dans la fiche du dépôt (jamais dans la liste, l'API générale,
   les notifications ni les journaux) ; chaque consultation est enregistrée.
 - `depotwatch check-plates --url …` teste l'accès à la caméra sans afficher de plaque.
 - **Vue en temps réel** (`plates.live_view: true`, avec `poll_interval_s: 10`) : page « Plaques » listant
   les dernières lectures, mise à jour automatiquement, consultation tracée. Utile pour vérifier le
   fonctionnement ; à désactiver ensuite si seules les plaques liées à un dépôt doivent être visibles.
+
+## Plaque lue sur la vidéo HD (optionnel, désactivé par défaut)
+
+Seconde source, indépendante de la caméra de plaques (qui ne lit qu'environ 60 % des véhicules) : la caméra du
+dépôt enregistre souvent en 4K dans le VMS, et la plaque d'une voiture garée y est lisible.
+
+- `hd_plate.enabled: true` (avec `crosscheck.milestone` renseigné) : quelques minutes après la confirmation d'un
+  dépôt, DepotWatch relit (lecture seule) l'enregistrement HD de la visite, image clé par image clé, recadre en
+  pleine résolution le véhicule le plus proche de l'objet et y lit la plaque avec un lecteur **local** (extra
+  `alpr` : fast-alpr, modèles ouverts, CPU ; aucune image n'est envoyée nulle part).
+- Les lectures sont regroupées par véhicule puis **votées caractère par caractère** ; un caractère incertain est
+  affiché « ? », jamais deviné. Formats belges reconnus : 1-ABC-123, ABC-123 et 123-ABC (corrige les
+  confusions 0/O, 1/I… selon la position).
+- Croisement : plaque lue aussi par la caméra de plaques autour de la visite ⇒ **deux sources concordantes** ;
+  sinon « lue sur la vidéo HD » (à vérifier) ou « partielle ». Les autres passages compatibles sont listés.
+- `depotwatch hd-plate DÉPÔT` : lecture à la demande d'un dépôt existant. Même discrétion que les plaques ANPR.
+
+```bash
+uv pip install -e ".[alpr]"
+```
 
 ## Interface web
 

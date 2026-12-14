@@ -55,8 +55,7 @@ def test_vote_corrects_ocr_confusions_with_format():
 
 def test_too_few_or_discordant_readings_give_no_sure_character():
     assert vote([rd("1ABC123")]) is None
-    hd = vote([rd("1ABC123"), rd("2XYZ987"), rd("3QRS456")])
-    assert set(hd.pattern) <= {"?"} | set("") or hd.uncertain >= 6
+    assert vote([rd("1ABC123"), rd("2XYZ987"), rd("3QRS456")]) is None  # trois véhicules, une lecture chacun
 
 
 def test_low_confidence_everywhere_is_unknown():
@@ -96,5 +95,18 @@ def test_fuse_two_compatible_at_departure_is_not_identified():
 def test_fuse_full_hd_reading():
     hd = HdPlate("1ABC123", "BE", 6, 6, 0.98)
     assert fuse(hd, [], []).level == "lue-hd"
-    assert fuse(hd, [anpr("2XYZ987")], []).level == "partielle"  # contredite par la caméra de plaques
+    assert fuse(hd, [anpr("2XYZ987")], []).level == "lue-hd"  # trafic de la rue : ne contredit rien
     assert fuse(HdPlate("1ABC123", None, 6, 6, 0.98), [], []).level == "partielle"  # format inconnu
+
+
+def test_other_vehicle_readings_do_not_spoil_the_vote():
+    """Cas réel : une voiture plus proche passe dans le recadrage ; ses lectures sont mises à part."""
+    readings = [rd("1ABC123")] * 8 + [rd("2XYZ987")] * 3 + [rd("1ABC128", weak={6: 0.5})]
+    hd = vote(readings)
+    assert hd.pattern == "1ABC123" and hd.frames == 9
+
+
+def test_unreadable_pattern_matches_nothing():
+    hd = HdPlate("???????", "BE", 9, 9, 0.0)
+    v = fuse(hd, [anpr("1ABX123")], [anpr("1ABX123")])
+    assert v.level == "aucune" and not v.window_compatible and not v.passages

@@ -266,3 +266,23 @@ def test_uncertain_plates_are_folded_and_agent_feedback_rejects_a_plate(tmp_path
     client.post(f"/deposits/{dep.id}/plates/feedback", data={"plate_id": str(p3), "verdict": "ok"})
     assert repo.get(dep.id).plate_verdict == "confirmé"
     assert "Confirmée par un agent" in client.get(f"/deposits/{dep.id}").text
+
+
+def test_hd_plate_section_shows_pattern_logs_access_and_takes_feedback(tmp_path):
+    cfg = make_cfg(tmp_path)
+    repo = DepositRepository(cfg.db_path)
+    dep = repo.add(Deposit("cam1", DepositStatus.TRUE_POSITIVE, NOW, NOW, [0.1, 0.1, 0.2, 0.2], 0.01, NOW))
+    repo.save_hd_plate(
+        dep.id,
+        {"status": "ok", "pattern": "1AB?123", "fmt": "BE", "frames": 100, "readings": 50, "agree": 45,
+         "level": "partielle", "reason": "1 caractère(s) incertain(s)"},
+        NOW,
+    )  # fmt: skip
+    client = TestClient(create_app(cfg, repo, {}))
+    page = client.get(f"/deposits/{dep.id}").text
+    assert "1-AB?-123" in page and "Lecture partielle" in page and "45 lecture(s)" in page
+    assert len(repo.plate_accesses(dep.id)) == 1
+    assert "1AB" not in client.get("/").text and "1AB" not in str(client.get(f"/api/deposits/{dep.id}").json())
+    client.post(f"/deposits/{dep.id}/plates/feedback", data={"plate_id": "0", "verdict": "wrong"})
+    page = client.get(f"/deposits/{dep.id}").text
+    assert "1-AB?-123" not in page and "rejetée par un agent" in page

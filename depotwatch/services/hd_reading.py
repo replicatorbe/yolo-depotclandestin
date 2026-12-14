@@ -197,4 +197,5 @@ def hd_summary(row: dict) -> str:
         "identifié-2": f"plaque lue et confirmée par la caméra de plaques ({detail})",
         "lue-hd": f"plaque lue ({detail}), non vue par la caméra de plaques",
         "partielle": f"plaque partielle ({detail}) — {row['reason']}",
+        "aucune": f"plaque illisible ({detail})",
     }.get(row["level"], row["level"])

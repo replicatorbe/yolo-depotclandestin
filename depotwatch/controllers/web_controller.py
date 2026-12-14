@@ -132,7 +132,18 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict, superviso
         plates = [p for p in plates if feedback.get(p["read"].id) != "wrong"]  # rejetées par un agent : masquées
         if dep.plate_verdict == "confirmé":
             plates = [p for p in plates if feedback.get(p["read"].id) == "ok"]
-        if plates:  # consultation d'une donnée de plaque : toujours tracée (qui, quand, quel dépôt)
+        hd = repo.hd_plate(deposit_id)
+        hd_view = None
+        if hd and hd.get("pattern") and feedback.get(0) != "wrong" and hd.get("level") != "aucune":
+            from depotwatch.services.hd_plate import HdPlate
+
+            hp = HdPlate(hd["pattern"], hd["fmt"], hd["readings"], hd["agree"], 0.0)
+            hd_view = {**hd, "display": hp.display(), "agent": feedback.get(0)}
+        elif hd:
+            hd_view = {**hd, "display": None, "agent": feedback.get(0)}
+        if plates or (
+            hd_view and hd_view["display"]
+        ):  # consultation d'une donnée de plaque : toujours tracée (qui, quand, quel dépôt)
             user = credentials.username if credentials and credentials.username else "local"
             repo.log_plate_access(deposit_id, user, datetime.now().astimezone())
         return templates.TemplateResponse(
@@ -144,6 +155,7 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict, superviso
                 notifications=repo.notifications(deposit_id),
                 plates=plates,
                 plate_linked=dep.plate_verdict is not None,
+                hd=hd_view,
                 plate_stats=repo.plate_feedback_stats(),
                 plate_accesses=repo.plate_accesses(deposit_id) if plates else [],
             ),
@@ -160,10 +172,15 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict, superviso
         if verdict not in ("ok", "wrong", "none") or (verdict != "none" and plate_id is None):
             raise HTTPException(400, "avis invalide")
         dep = get_deposit(deposit_id)
+        user = credentials.username if credentials and credentials.username else "local"
+        if plate_id == 0:  # avis sur la lecture de la vidéo HD (spec 018)
+            if repo.hd_plate(deposit_id) is None or verdict == "none":
+                raise HTTPException(404, "pas de lecture HD pour ce dépôt")
+            repo.add_plate_feedback(deposit_id, 0, verdict, user, datetime.now().astimezone())
+            return RedirectResponse(f"/deposits/{deposit_id}", status_code=303)
         linked = {p["read"].id for p in repo.deposit_plates(deposit_id)}
         if plate_id is not None and plate_id not in linked:
             raise HTTPException(404, "plaque non liée à ce dépôt")
-        user = credentials.username if credentials and credentials.username else "local"
         repo.add_plate_feedback(
             deposit_id, plate_id if verdict != "none" else None, verdict, user, datetime.now().astimezone()
         )

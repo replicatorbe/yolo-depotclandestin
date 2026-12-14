@@ -545,6 +545,26 @@ def cmd_identify_vehicle(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_hd_plate(args: argparse.Namespace) -> int:
+    """Lecture HD de la plaque d'un dépôt enregistré (spec 018). La plaque se consulte sur la fiche."""
+    from depotwatch.app import Application
+    from depotwatch.services.hd_reading import hd_summary
+
+    cfg = load_config(args.config)
+    app = Application(cfg, sources={c.id: object() for c in cfg.cameras})
+    dep = app.repo.get(args.deposit)
+    if dep is None:
+        print(f"dépôt {args.deposit} introuvable")
+        return 1
+    row = app.hd_plate_for(dep)
+    if row is None:
+        print("pas d'enregistrement configuré pour cette caméra (crosscheck.milestone.devices)")
+        return 1
+    print(f"dépôt #{dep.id} : {row['frames']} image(s) examinée(s) — {hd_summary(row)}")
+    app.repo.close()
+    return 0
+
+
 def cmd_crosscheck(args: argparse.Namespace) -> int:
     from datetime import date as _date
 
@@ -798,6 +818,10 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--retry-wait", type=float, default=600, help="attente avant une passe de rattrapage (s)")
     pr.add_argument("--judge-min", type=float, default=0.35, help="score minimal du juge (ombres, reflets écartés)")
     pr.set_defaults(func=cmd_prospect)
+
+    hp = sub.add_parser("hd-plate", help="lire la plaque d'un dépôt sur l'enregistrement HD (spec 018)")
+    hp.add_argument("deposit", type=int)
+    hp.set_defaults(func=cmd_hd_plate)
 
     iv = sub.add_parser("identify-vehicle", help="désigner le véhicule de l'auteur d'un dépôt (plaque)")
     iv.add_argument("deposit", type=int)

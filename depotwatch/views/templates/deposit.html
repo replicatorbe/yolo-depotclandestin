@@ -88,6 +88,30 @@
     <p class="muted">Fiabilité mesurée par les agents : {{ plate_stats.ok }} plaque(s) confirmée(s), {{ plate_stats.wrong + plate_stats.none }} rejet(s).
       {{ plate_accesses | length }} consultation(s) enregistrée(s).</p>
     {% endif %}
+    {% if hd %}
+    <h3>Plaque lue sur la vidéo HD (caméra du dépôt)</h3>
+    {% set hd_levels = {"identifié-2": "Confirmée par la caméra de plaques — deux sources concordantes",
+                        "lue-hd": "Lue sur la vidéo HD — non vue par la caméra de plaques, à vérifier sur la vidéo",
+                        "partielle": "Lecture partielle — « ? » = caractère incertain, jamais deviné",
+                        "aucune": "Plaque illisible sur la vidéo HD"} %}
+    {% if hd.status == "ok" and hd.display %}
+    <p><span class="pill verdict-{{ hd.level }}">{{ hd_levels.get(hd.level, hd.level) }}</span>
+       {% if hd.agent == "ok" %}<span class="pill verdict-confirmé">Confirmée par un agent</span>{% endif %}</p>
+    <p class="plate-hd"><strong>{{ hd.display }}</strong>
+       <span class="muted">{{ hd.agree }} lecture(s) concordante(s) sur {{ hd.readings }}, {{ hd.frames }} image(s) examinée(s)</span></p>
+    {% if hd.crop_path %}<a href="/evidence/{{ hd.crop_path }}"><img src="/evidence/{{ hd.crop_path }}" style="height:70px"></a>{% endif %}
+    <form method="post" action="/deposits/{{ d.id }}/plates/feedback" class="inline">
+      <input type="hidden" name="plate_id" value="0">
+      <button name="verdict" value="ok" class="btn ok">Bonne lecture</button>
+      <button name="verdict" value="wrong" class="btn ko">Mauvaise lecture</button>
+    </form>
+    {% elif hd.agent == "wrong" %}
+    <p class="muted">Lecture HD rejetée par un agent.</p>
+    {% else %}
+    <p class="muted">{{ hd_levels.get(hd.level, "Plaque non lue") if hd.status == "ok" else "Plaque non lue" }}
+      ({{ hd.frames }} image(s) examinée(s){% if hd.reason %} — {{ hd.reason }}{% endif %}).</p>
+    {% endif %}
+    {% endif %}
     {% if notifications %}
     <h3>Notifications</h3>
     <ul>{% for n in notifications %}<li>{{ n.channel }} — {{ n.sent_at[:19] | replace('T', ' ') }} — {{ 'envoyée' if n.ok else 'échec : ' ~ n.error }}</li>{% endfor %}</ul>

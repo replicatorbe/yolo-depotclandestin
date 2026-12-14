@@ -78,6 +78,8 @@ class Application:
         threading.Thread(target=self._retention_loop, name="retention", daemon=True).start()
         if self.cfg.crosscheck.enabled:
             threading.Thread(target=self._crosscheck_loop, name="crosscheck", daemon=True).start()
+        if self.cfg.hd_plate.enabled:
+            threading.Thread(target=self._hd_plate_loop, name="hd-plate", daemon=True).start()
         from depotwatch.services.plates import build_collector
 
         self.plates = build_collector(self.cfg.plates, self.repo, self.store)
@@ -144,6 +146,48 @@ class Application:
             except Exception:  # noqa: BLE001
                 log.exception("supervision : erreur")
             self._stop.wait(self.cfg.monitoring.interval_s)
+
+    def hd_reader(self):
+        if getattr(self, "_hd_reader", None) is None:
+            from depotwatch.services.hd_reading import AlprReader
+
+            c = self.cfg.hd_plate
+            self._hd_reader = AlprReader(c.detector_model, c.ocr_model, c.min_conf)
+        return self._hd_reader
+
+    def hd_plate_for(self, deposit) -> dict | None:
+        """Lecture HD de la plaque d'un dépôt (spec 018) ; None si sa caméra n'a pas d'enregistrement configuré."""
+        from depotwatch.crosscheck.sources import build_source
+        from depotwatch.services.hd_reading import identify_deposit, visit_window
+
+        source = build_source(self.cfg.crosscheck.model_copy(update={"source": "milestone"}), deposit.camera_id)
+        if source is None or not hasattr(source, "dense"):
+            return None
+        a, b = visit_window(deposit)
+        frames = source.dense(a, b, self.cfg.hd_plate.fps)
+        return identify_deposit(self.repo, self.store, deposit, frames, self.detector, self.hd_reader())
+
+    def hd_plate_tick(self, now: datetime | None = None) -> int:
+        now = now or datetime.now().astimezone()
+        c = self.cfg.hd_plate
+        done = 0
+        for dep in self.repo.deposits_for_hd(now - timedelta(hours=c.max_age_h), now - timedelta(seconds=c.delay_s)):
+            try:
+                if self.hd_plate_for(dep) is None:
+                    self.repo.save_hd_plate(dep.id, {"status": "none", "reason": "pas d'enregistrement"}, now)
+            except Exception as exc:  # noqa: BLE001 — réseau, VMS : on consigne et on passe
+                log.warning("dépôt %d : lecture HD en erreur (%s)", dep.id, type(exc).__name__)
+                self.repo.save_hd_plate(dep.id, {"status": "error", "reason": type(exc).__name__}, now)
+            done += 1
+        return done
+
+    def _hd_plate_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.hd_plate_tick()
+            except Exception:  # noqa: BLE001
+                log.exception("lecture HD : erreur")
+            self._stop.wait(60)
 
     def _crosscheck_loop(self) -> None:
         while not self._stop.is_set():
