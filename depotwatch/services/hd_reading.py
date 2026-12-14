@@ -72,6 +72,7 @@ class HdResult:
     frames: int = 0  # images examinées
     readings: list[PlateReading] = field(default_factory=list)
     crop: np.ndarray | None = None  # meilleure vignette de la plaque (preuve)
+    vehicle: np.ndarray | None = None  # le véhicule lu, recadré
 
 
 def nearest_vehicle(detections, region: BBox) -> BBox | None:
@@ -87,10 +88,12 @@ def nearest_vehicle(detections, region: BBox) -> BBox | None:
     return best[1] if best else None
 
 
-def read_frames(frames, region_norm: list[float], detector, reader) -> HdResult:
-    """`frames` : (heure, image pleine résolution) ; `region_norm` : bbox normalisée de l'objet déposé."""
+def read_frames(frames, region_norm: list[float], detector, reader, during=None) -> HdResult:
+    """`frames` : (heure, image pleine résolution) ; `region_norm` : bbox normalisée de l'objet déposé ;
+    `during` : (début, fin) de la visite — le véhicule lu le plus pendant la visite est celui de l'auteur."""
+    from depotwatch.services.hd_plate import main_vehicle
+
     res = HdResult(None)
-    best_crop = None
     for ts, img in frames:
         res.frames += 1
         h, w = img.shape[:2]
@@ -102,24 +105,30 @@ def read_frames(frames, region_norm: list[float], detector, reader) -> HdResult:
         mx, my = int(v.width * MARGIN), int(v.height * MARGIN)
         ox, oy = max(0, v.x1 - mx), max(0, v.y1 - my)
         crop = img[oy : min(h, v.y2 + my), ox : min(w, v.x2 + mx)]
+        small = cv2.resize(crop, (480, max(1, int(crop.shape[0] * 480 / max(1, crop.shape[1])))))
         for reading, pb in reader.read(crop):
             reading.ts = ts
+            pad = max(4, pb.height // 2)
+            reading.plate_img = crop[max(0, pb.y1 - pad) : pb.y2 + pad, max(0, pb.x1 - pad) : pb.x2 + pad].copy()
+            reading.vehicle_img = small
             res.readings.append(reading)
-            score = reading.width_px * (sum(reading.char_conf) / max(1, len(reading.char_conf)))
-            if best_crop is None or score > best_crop[0]:
-                pad = max(4, pb.height // 2)
-                best_crop = (score, crop[max(0, pb.y1 - pad) : pb.y2 + pad, max(0, pb.x1 - pad) : pb.x2 + pad].copy())
-    res.plate = vote(res.readings)
-    res.crop = best_crop[1] if best_crop else None
+    res.plate = vote(res.readings, during=during)
+    # vignettes prises UNIQUEMENT parmi les lectures du véhicule retenu (jamais un autre véhicule)
+    kept = main_vehicle(res.readings, during=during) if res.plate is not None else []
+    if kept:
+        best = max(kept, key=lambda r: sum(r.char_conf) / max(1, len(r.char_conf)))
+        res.crop, res.vehicle = best.plate_img, best.vehicle_img
+    for r in res.readings:  # libère les images
+        r.plate_img = r.vehicle_img = None
     return res
 
 
-def save_crop(crop: np.ndarray | None, folder: Path) -> str | None:
+def save_crop(crop: np.ndarray | None, folder: Path, name: str = "plaque_hd.jpg") -> str | None:
     if crop is None or crop.size == 0:
         return None
     folder.mkdir(parents=True, exist_ok=True)
     big = cv2.resize(crop, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC) if crop.shape[1] < 200 else crop
-    path = folder / "plaque_hd.jpg"
+    path = folder / name
     cv2.imwrite(str(path), big)
     return path.name
 
@@ -146,13 +155,17 @@ def identify_deposit(repo, store, deposit, frames, detector, reader, retention_r
     from depotwatch.services.hd_plate import fuse
 
     now = datetime.now().astimezone()
-    res = read_frames(frames, deposit.bbox, detector, reader)
+    during = (deposit.visit_start or deposit.appeared_at, max(deposit.visit_end or deposit.appeared_at,
+                                                              deposit.appeared_at))  # fmt: skip
+    res = read_frames(frames, deposit.bbox, detector, reader, during=during)
     a, b = visit_window(deposit)
     near = repo.plates_between(a - timedelta(seconds=ANPR_BEFORE_S), b + timedelta(seconds=ANPR_AFTER_S))
     allr = retention_reads if retention_reads is not None else repo.plates_between(now - timedelta(days=30), now)
     v = fuse(res.plate, near, allr)
     folder = store.root / Path(deposit.after_path).parent if deposit.after_path else None
     crop = save_crop(res.crop, folder) if folder is not None and res.plate is not None else None
+    if folder is not None and res.plate is not None:
+        save_crop(res.vehicle, folder, "vehicule_hd.jpg")
     row = {
         "status": "ok" if res.plate is not None else "none",
         "pattern": res.plate.pattern if res.plate else None,

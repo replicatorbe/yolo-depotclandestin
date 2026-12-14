@@ -87,3 +87,31 @@ def test_two_sources_agree_identifies(tmp_path):
     assert row["level"] == "identifié-2"
     assert repo.get(dep.id).plate_verdict == "identifié"
     assert repo.deposit_plates(dep.id)[0]["read"].id == pid
+
+
+class TwoCarsReader:
+    """La voiture de l'auteur (petite plaque, pendant la visite) puis une autre voiture plus proche, plus nette
+    et plus souvent lue, après la visite : ni sa plaque ni sa photo ne doivent être retenues."""
+
+    def __init__(self):
+        self.k = 0
+
+    def read(self, crop):
+        self.k += 1
+        if self.k <= 4:
+            img = np.full((20, 60, 3), 10, np.uint8)
+            return [(PlateReading("1ABC123", [0.95] * 7, width_px=48), BBox(0, 0, 48, 12))], img
+        return [(PlateReading("2XYZ987", [0.99] * 7, width_px=140), BBox(0, 0, 140, 30))]
+
+
+def test_vote_and_thumbnail_come_from_the_vehicle_present_during_the_visit():
+    class R(TwoCarsReader):
+        def read(self, crop):
+            out = super().read(crop)
+            return out[0] if isinstance(out, tuple) else out
+
+    fr = [(T0 + timedelta(seconds=20 * i), np.full((2160, 3840, 3), 200 if i < 4 else 50, np.uint8)) for i in range(10)]
+    res = read_frames(fr, [0.55, 0.29, 0.57, 0.34], FakeDetector(), R(), during=(T0, T0 + timedelta(seconds=70)))
+    assert res.plate.pattern == "1ABC123"  # 4 lectures pendant la visite l'emportent sur 6 après
+    assert res.vehicle is not None and int(res.vehicle.mean()) == 200  # photo de la voiture de l'auteur
+    assert res.crop is not None and int(res.crop.mean()) == 200

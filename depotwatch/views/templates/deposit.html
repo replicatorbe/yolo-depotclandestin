@@ -99,7 +99,9 @@
        {% if hd.agent == "ok" %}<span class="pill verdict-confirmé">Confirmée par un agent</span>{% endif %}</p>
     <p class="plate-hd"><strong>{{ hd.display }}</strong>
        <span class="muted">{{ hd.agree }} lecture(s) concordante(s) sur {{ hd.readings }}, {{ hd.frames }} image(s) examinée(s)</span></p>
-    {% if hd.crop_path %}<a href="/evidence/{{ hd.crop_path }}"><img src="/evidence/{{ hd.crop_path }}" style="height:70px"></a>{% endif %}
+    {% if hd.crop_path %}<p>Véhicule lu et sa plaque — à comparer avec le véhicule de l'auteur :<br>
+      <a href="/evidence/{{ hd.crop_path | replace('plaque_hd.jpg', 'vehicule_hd.jpg') }}"><img src="/evidence/{{ hd.crop_path | replace('plaque_hd.jpg', 'vehicule_hd.jpg') }}" style="height:160px"></a>
+      <a href="/evidence/{{ hd.crop_path }}"><img src="/evidence/{{ hd.crop_path }}" style="height:70px"></a></p>{% endif %}
     <form method="post" action="/deposits/{{ d.id }}/plates/feedback" class="inline">
       <input type="hidden" name="plate_id" value="0">
       <button name="verdict" value="ok" class="btn ok">Bonne lecture</button>

@@ -33,6 +33,8 @@ class PlateReading:
     char_conf: list[float]
     ts: datetime | None = None
     width_px: int = 0
+    plate_img: object | None = None  # vignette de la plaque (preuve), jamais journalisée
+    vehicle_img: object | None = None  # véhicule recadré : l'agent voit quel véhicule a été lu
 
 
 @dataclass(slots=True)
@@ -95,9 +97,12 @@ def _distance(a: str, b: str) -> int:
     return prev[-1]
 
 
-def main_vehicle(readings: list[PlateReading], max_dist: int = 2) -> list[PlateReading]:
-    """Lectures du véhicule le plus souvent lu : plusieurs véhicules peuvent passer dans le recadrage
-    (voiture plus proche, voiture suivante). Groupes autour des textes les plus fréquents, à 2 caractères près."""
+def main_vehicle(
+    readings: list[PlateReading], max_dist: int = 2, during: tuple[datetime, datetime] | None = None
+) -> list[PlateReading]:
+    """Lectures du véhicule de l'auteur : plusieurs véhicules peuvent passer dans le recadrage (voiture plus
+    proche, voiture suivante). Groupes autour des textes les plus fréquents, à 2 caractères près ; on retient
+    le groupe le plus lu pendant la visite (`during`), puis le plus lu en tout."""
     counts = Counter(clean(r.text) for r in readings if clean(r.text))
     groups: list[tuple[str, list[PlateReading]]] = []
     for text, _ in counts.most_common():
@@ -107,11 +112,21 @@ def main_vehicle(readings: list[PlateReading], max_dist: int = 2) -> list[PlateR
                 break
         else:
             groups.append((text, [r for r in readings if clean(r.text) == text]))
-    return max((m for _, m in groups), key=len) if groups else []
+    if not groups:
+        return []
+
+    def in_visit(m: list[PlateReading]) -> int:
+        if during is None:
+            return 0
+        return sum(1 for r in m if r.ts is not None and during[0] <= r.ts <= during[1])
+
+    return max((m for _, m in groups), key=lambda m: (in_visit(m), len(m)))
 
 
-def vote(readings: list[PlateReading], min_readings: int = MIN_READINGS) -> HdPlate | None:
-    rs = main_vehicle(readings)
+def vote(
+    readings: list[PlateReading], min_readings: int = MIN_READINGS, during: tuple[datetime, datetime] | None = None
+) -> HdPlate | None:
+    rs = main_vehicle(readings, during=during)
     if not rs:
         return None
     by_len = Counter(len(clean(r.text)) for r in rs)
