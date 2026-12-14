@@ -217,3 +217,21 @@ def test_first_frame_h264_and_h265(encoder, codec):
     assert video_codec(raw) == codec
     img = first_frame(raw)
     assert img is not None and img.shape[:2] == (240, 320)
+
+
+@pytest.mark.parametrize(
+    "path,server",
+    [
+        (r"\\192.0.2.20\E$\MediaDatabase\x", "192.0.2.20"),
+        ("//192.0.2.20/E$/x", "192.0.2.20"),
+        ("/srv/milestone", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_unc_server_and_open_fs(path, server):
+    from depotwatch.crosscheck.sources import LocalFS, open_fs, unc_server
+
+    assert unc_server(path) == server
+    if server is None and path is not None:
+        assert isinstance(open_fs(path, None, None), LocalFS)

@@ -24,7 +24,6 @@ import numpy as np
 from depotwatch.config import VerificationConfig
 from depotwatch.models.domain import BBox
 
-FLAT_STD = 4.0  # en deçà : région uniforme, corrélation non significative
 TEXTURE_STD = 2.0  # texture minimale pour juger « ombre » (une ombre réduit aussi le contraste)
 EDGE_DIFF = 20  # différence de niveau de gris délimitant la région changée
 MIN_REF_EDGE = 4.0  # contour de référence minimal pour conclure à un fantôme

@@ -36,12 +36,3 @@ def expanded_mask(mask: np.ndarray, ratio: float) -> np.ndarray:
     k = max(3, int(max(w, h) * ratio) | 1)
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
     return cv2.dilate(mask, kernel)
-
-
-def bbox_overlaps_mask(mask: np.ndarray, x1: int, y1: int, x2: int, y2: int) -> bool:
-    h, w = mask.shape[:2]
-    x1, y1 = max(0, x1), max(0, y1)
-    x2, y2 = min(w, x2), min(h, y2)
-    if x2 <= x1 or y2 <= y1:
-        return False
-    return bool(mask[y1:y2, x1:x2].any())

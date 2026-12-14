@@ -147,7 +147,7 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict, superviso
             hd_view = {**hd, "display": None, "agent": feedback.get(0)}
         shows_plate = bool(plates or (hd_view and hd_view["display"]))
         if shows_plate:  # consultation d'une donnée de plaque : toujours tracée (qui, quand, quel dépôt)
-            user = credentials.username if credentials and credentials.username else "local"
+            user = _user(credentials)
             repo.log_plate_access(deposit_id, user, datetime.now().astimezone())
         return templates.TemplateResponse(
             request,
@@ -225,7 +225,7 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict, superviso
         if verdict not in ("ok", "wrong", "none") or (verdict != "none" and plate_id is None):
             raise HTTPException(400, "avis invalide")
         dep = get_deposit(deposit_id)
-        user = credentials.username if credentials and credentials.username else "local"
+        user = _user(credentials)
         if plate_id == 0:  # avis sur la lecture de la vidéo HD (spec 018)
             if repo.hd_plate(deposit_id) is None or verdict == "none":
                 raise HTTPException(404, "pas de lecture HD pour ce dépôt")
@@ -256,7 +256,7 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict, superviso
 
     def log_plate_view(credentials, deposit_id: int) -> None:
         """Trace une consultation de plaque ; au plus une ligne par minute et par utilisateur (rafraîchissement)."""
-        user = credentials.username if credentials and credentials.username else "local"
+        user = _user(credentials)
         now = datetime.now().astimezone()
         key = (user, deposit_id)
         if key in last_view and (now - last_view[key]).total_seconds() < 60:

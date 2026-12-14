@@ -44,7 +44,7 @@ fi
 
 echo "==> Paquets système"
 apt-get update -qq
-apt-get install -y -qq python3 python3-venv curl ca-certificates libgl1 libglib2.0-0 ffmpeg rsync tzdata \
+apt-get install -y -qq python3 python3-venv curl ca-certificates libglib2.0-0 ffmpeg rsync tzdata \
   sqlite3 >/dev/null
 
 if ! command -v uv >/dev/null 2>&1; then
@@ -69,7 +69,12 @@ cd "$APP_DIR"
 # Python du système : un Python géré par uv irait dans le dossier de root, illisible par le service
 [[ -x .venv/bin/python ]] || uv venv -q --python /usr/bin/python3 .venv
 uv pip install -q --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch torchvision
-uv pip install -q --python .venv/bin/python -e ".[milestone,alpr]"
+uv pip install -q --python .venv/bin/python -e ".[milestone,alpr]" --override deploy/debian/overrides.txt
+# installation antérieure : la version d'OpenCV avec interface graphique n'est plus nécessaire
+if uv pip show -q --python .venv/bin/python opencv-python >/dev/null 2>&1; then
+  uv pip uninstall -q --python .venv/bin/python opencv-python
+  uv pip install -q --python .venv/bin/python --reinstall opencv-python-headless
+fi
 DW="$APP_DIR/.venv/bin/depotwatch"
 
 mkdir -p "$CONF_DIR" "$DATA_DIR" "$APP_DIR/models"

@@ -96,9 +96,9 @@ def load_catalog(milestone_cfg) -> list[CatalogCamera]:
     if not path:
         raise ValueError("crosscheck.milestone.config_path non renseigné (ConfigurationDataset.xml)")
     if path.startswith("\\\\"):
-        from depotwatch.crosscheck.sources import SmbFS
+        from depotwatch.crosscheck.sources import open_fs
 
-        fs = SmbFS(path.lstrip("\\").split("\\")[0], milestone_cfg.username, milestone_cfg.password)
+        fs = open_fs(path, milestone_cfg.username, milestone_cfg.password)
         data = fs.read_all(path)
     else:
         with open(path, "rb") as f:

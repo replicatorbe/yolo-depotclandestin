@@ -59,6 +59,19 @@ class LocalFS:
         return [(n, None) for n in os.listdir(folder)]  # en local, la date du fichier n'est pas fiable
 
 
+def unc_server(path: str | None) -> str | None:
+    """Serveur d'un chemin UNC (\\\\serveur\\partage\\… ou //serveur/partage/…), sinon None."""
+    if path and path.startswith(("\\\\", "//")):
+        return path.replace("/", "\\").lstrip("\\").split("\\", 1)[0] or None
+    return None
+
+
+def open_fs(root: str, username: str | None, password: str | None):
+    """Accès en lecture seule au stockage : partage SMB pour un chemin UNC, dossier local sinon."""
+    server = unc_server(root)
+    return SmbFS(server, username, password) if server else LocalFS()
+
+
 class SmbFS:
     """Partage SMB en lecture seule (smbprotocol). Les identifiants ne sont jamais journalisés."""
 
@@ -467,8 +480,4 @@ def build_source(cfg, camera_id: str):
     dev = m.devices.get(camera_id)
     if not m.root or not dev:
         return None
-    fs = LocalFS()
-    if m.root.startswith("\\\\"):  # chemin UNC \\serveur\\partage…
-        server = m.root.lstrip("\\").split("\\")[0]
-        fs = SmbFS(server, m.username, m.password)
-    return MilestoneFrames(m.root, dev["device"], dev.get("track"), cfg.step_s, fs)
+    return MilestoneFrames(m.root, dev["device"], dev.get("track"), cfg.step_s, open_fs(m.root, m.username, m.password))

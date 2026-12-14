@@ -665,7 +665,7 @@ def cmd_prospect(args: argparse.Namespace) -> int:
     from datetime import timedelta as _td
 
     from depotwatch.app import Application
-    from depotwatch.crosscheck.sources import LocalFS, MilestoneFrames, SmbFS
+    from depotwatch.crosscheck.sources import MilestoneFrames, open_fs
     from depotwatch.sites.catalog import load_catalog
     from depotwatch.sites.prospect import prospect_camera
 
@@ -680,7 +680,7 @@ def cmd_prospect(args: argparse.Namespace) -> int:
         cams = [c for c in cams if rx.search(c.name) or rx.search(c.hardware)]
     today = _date.today()
     days = [today - _td(days=k) for k in range(args.days, 0, -1)]
-    fs = SmbFS(m.root.lstrip("\\").split("\\")[0], m.username, m.password) if m.root.startswith("\\\\") else LocalFS()
+    fs = open_fs(m.root, m.username, m.password)
     app = Application(cfg, sources={c.id: object() for c in cfg.cameras})
     judge = app._judge_scorer()
     out_dir = cfg.data_dir / "prospection"
@@ -760,11 +760,11 @@ def _deep_checks(cfg) -> list:
             )
         )
     m = cfg.crosscheck.milestone
-    if m.root and m.root.startswith("\\\\") and (cfg.crosscheck.enabled or cfg.hd_plate.enabled):
+    if m.root and (cfg.crosscheck.enabled or cfg.hd_plate.enabled):
         try:
-            from depotwatch.crosscheck.sources import SmbFS
+            from depotwatch.crosscheck.sources import open_fs
 
-            fs = SmbFS(m.root.lstrip("\\").split("\\")[0], m.username, m.password)
+            fs = open_fs(m.root, m.username, m.password)
             n = len(fs.listdir(m.root))
             out.append(Check("stockage Milestone", OK, f"lecture possible ({n} entrée(s))"))
         except Exception as e:  # noqa: BLE001

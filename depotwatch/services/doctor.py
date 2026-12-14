@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from depotwatch.config import AppConfig
+from depotwatch.crosscheck.sources import unc_server
 
 OK, WARN, ECHEC = "OK", "ATTENTION", "ÉCHEC"
 DEFAULT_PORTS = {"rtsp": 554, "rtsps": 322, "http": 80, "https": 443}
@@ -66,12 +67,6 @@ def host_port(url: str | None) -> tuple[str, int] | None:
     except ValueError:
         return None
     return (u.hostname, port) if u.hostname and port else None
-
-
-def unc_host(path: str | None) -> str | None:
-    if path and path.startswith(("\\\\", "//")):
-        return path.replace("/", "\\").lstrip("\\").split("\\", 1)[0] or None
-    return None
 
 
 def _reach(probes: Probes, name: str, hp: tuple[str, int] | None, what: str) -> Check:
@@ -188,7 +183,7 @@ def _network(cfg: AppConfig, probes: Probes) -> list[Check]:
         out.append(_reach(probes, "caméra de plaques", host_port(cfg.plates.url), "de la caméra de plaques"))
     ms = cfg.crosscheck.milestone
     if (cfg.crosscheck.enabled and cfg.crosscheck.source == "milestone") or cfg.hd_plate.enabled:
-        host = unc_host(ms.root)
+        host = unc_server(ms.root)
         if host:
             out.append(_reach(probes, "Milestone (SMB)", (host, 445), "du stockage Milestone"))
         elif ms.root:

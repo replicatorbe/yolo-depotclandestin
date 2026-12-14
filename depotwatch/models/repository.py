@@ -664,15 +664,6 @@ class DepositRepository:
                 (camera_id, _iso(ts), side, _iso(arrival), label),
             )
 
-    def arrivals_between(self, t1, t2) -> list:
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT arrival_ts FROM vehicle_departures WHERE arrival_ts >= ? AND arrival_ts <= ?"
-                " ORDER BY arrival_ts",
-                (_iso(t1), _iso(t2)),
-            ).fetchall()
-        return [_dt(r[0]) for r in rows]
-
     def departures_between(self, t1, t2, camera_id: str | None = None) -> list:
         sql, args = "SELECT ts FROM vehicle_departures WHERE ts >= ? AND ts <= ?", [_iso(t1), _iso(t2)]
         if camera_id is not None:

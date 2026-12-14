@@ -48,11 +48,6 @@ class JudgeProtocol(Protocol):
     def prob(self, frame: np.ndarray, bbox: BBox) -> float | None: ...
 
 
-class NullJudge:
-    def prob(self, frame: np.ndarray, bbox: BBox) -> float | None:
-        return None
-
-
 class Judge:
     def __init__(self, model: str, device: str = "cpu", mode: str = "single", tta: bool = False):
         from ultralytics import YOLO  # import tardif : lourd

@@ -1,0 +1,4 @@
+# Remplacements de dépendances à l'installation (uv pip install --override).
+# ultralytics exige « opencv-python » (avec interface graphique, ~70 Mo, bibliothèques X11/OpenGL) ;
+# DepotWatch n'affiche aucune fenêtre : seule la version sans interface (opencv-python-headless) est installée.
+opencv-python ; sys_platform == "never"
