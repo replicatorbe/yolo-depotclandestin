@@ -156,10 +156,58 @@ def create_app(cfg: AppConfig, repo: DepositRepository, cameras: dict, superviso
                 plates=plates,
                 plate_linked=dep.plate_verdict is not None,
                 hd=hd_view,
+                exports=repo.exports_for(deposit_id),
+                export_recipients=cfg.exports.recipients,
                 plate_stats=repo.plate_feedback_stats(),
                 plate_accesses=repo.plate_accesses(deposit_id) if plates else [],
             ),
         )
+
+    def _user(credentials) -> str:
+        return credentials.username if credentials and credentials.username else "local"
+
+    def _dossier(deposit_id: int, kind: str, user: str):
+        from depotwatch.services.dossier import DossierRefused, build
+        from depotwatch.services.evidence import EvidenceStore
+
+        dep = get_deposit(deposit_id)
+        try:
+            d = build(dep, kind, repo, EvidenceStore(cfg.evidence_dir), cfg.exports,
+                      camera_names.get(dep.camera_id, dep.camera_id), user)  # fmt: skip
+        except DossierRefused as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return dep, d
+
+    @app.get("/deposits/{deposit_id}/dossier/{kind}.{ext}", dependencies=[Depends(auth)])
+    def dossier_download(
+        deposit_id: int, kind: str, ext: str, credentials: HTTPBasicCredentials | None = Depends(security)
+    ):
+        """Dossier de constat (spec 019) : PDF travaux ou police, archive ZIP police ; téléchargement consigné."""
+        if kind not in ("travaux", "police") or ext not in ("pdf", "zip") or (ext == "zip" and kind != "police"):
+            raise HTTPException(404, "dossier inconnu")
+        user = _user(credentials)
+        dep, d = _dossier(deposit_id, kind, user)
+        now = datetime.now().astimezone()
+        repo.add_export(deposit_id, kind, f"download-{ext}", user, None, d.sha256, True, None, now)
+        if kind == "police":  # le dossier police peut contenir une plaque : consultation tracée
+            repo.log_plate_access(deposit_id, user, now)
+        data, media = (d.pdf, "application/pdf") if ext == "pdf" else (d.zip, "application/zip")
+        name = d.filename if ext == "pdf" else d.filename.replace(".pdf", ".zip")
+        return Response(data, media_type=media, headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    @app.post("/deposits/{deposit_id}/dossier/{kind}/send", dependencies=[Depends(auth)])
+    def dossier_send(deposit_id: int, kind: str, credentials: HTTPBasicCredentials | None = Depends(security)):
+        from depotwatch.services.dossier import DossierRefused, send
+
+        if kind not in ("travaux", "police"):
+            raise HTTPException(404, "dossier inconnu")
+        user = _user(credentials)
+        dep, d = _dossier(deposit_id, kind, user)
+        try:
+            send(d, dep, kind, cfg.exports, cfg.notifications.email, repo, user)
+        except DossierRefused as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return RedirectResponse(f"/deposits/{deposit_id}#dossier", status_code=303)
 
     @app.post("/deposits/{deposit_id}/plates/feedback", dependencies=[Depends(auth)])
     def plate_feedback_form(

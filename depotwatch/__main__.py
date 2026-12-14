@@ -545,6 +545,45 @@ def cmd_identify_vehicle(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_export_dossier(args: argparse.Namespace) -> int:
+    """Dossier de constat d'un dépôt (spec 019) : PDF (et archive police), envoi éventuel."""
+    import getpass
+
+    from depotwatch.models.repository import DepositRepository
+    from depotwatch.services.dossier import DossierRefused, build, send
+    from depotwatch.services.evidence import EvidenceStore
+
+    cfg = load_config(args.config)
+    repo = DepositRepository(cfg.db_path)
+    dep = repo.get(args.deposit)
+    if dep is None:
+        print(f"dépôt {args.deposit} introuvable")
+        return 1
+    user = f"cli:{getpass.getuser()}"
+    names = {c.id: c.name for c in cfg.cameras}
+    try:
+        d = build(dep, args.kind, repo, EvidenceStore(cfg.evidence_dir), cfg.exports,
+                  names.get(dep.camera_id, dep.camera_id), user)  # fmt: skip
+        out = Path(args.out or d.filename)
+        out.write_bytes(d.pdf)
+        now = datetime.now().astimezone()
+        repo.add_export(dep.id, args.kind, "download-pdf", user, None, d.sha256, True, None, now)
+        if args.kind == "police":
+            repo.log_plate_access(dep.id, user, now)
+            if d.zip:
+                out.with_suffix(".zip").write_bytes(d.zip)
+        print(f"{out} écrit (SHA-256 {d.sha256})" + (f" et {out.with_suffix('.zip')}" if d.zip else ""))
+        if args.send:
+            ok = send(d, dep, args.kind, cfg.exports, cfg.notifications.email, repo, user)
+            print("envoyé" if ok else "envoi échoué (consigné)")
+    except DossierRefused as exc:
+        print(f"refusé : {exc}")
+        return 1
+    finally:
+        repo.close()
+    return 0
+
+
 def cmd_hd_plate(args: argparse.Namespace) -> int:
     """Lecture HD de la plaque d'un dépôt enregistré (spec 018). La plaque se consulte sur la fiche."""
     from depotwatch.app import Application
@@ -818,6 +857,13 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--retry-wait", type=float, default=600, help="attente avant une passe de rattrapage (s)")
     pr.add_argument("--judge-min", type=float, default=0.35, help="score minimal du juge (ombres, reflets écartés)")
     pr.set_defaults(func=cmd_prospect)
+
+    ed = sub.add_parser("export-dossier", help="dossier de constat PDF (travaux ou police), envoi éventuel")
+    ed.add_argument("deposit", type=int)
+    ed.add_argument("--kind", choices=("travaux", "police"), required=True)
+    ed.add_argument("--out", help="fichier PDF (défaut : constat-<n°>-<service>.pdf)")
+    ed.add_argument("--send", action="store_true", help="envoyer aux destinataires configurés")
+    ed.set_defaults(func=cmd_export_dossier)
 
     hp = sub.add_parser("hd-plate", help="lire la plaque d'un dépôt sur l'enregistrement HD (spec 018)")
     hp.add_argument("deposit", type=int)

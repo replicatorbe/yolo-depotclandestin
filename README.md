@@ -228,6 +228,21 @@ dépôt enregistre souvent en 4K dans le VMS, et la plaque d'une voiture garée 
 uv pip install -e ".[alpr]"
 ```
 
+## Dossier de constat (service travaux, police)
+
+Depuis la fiche d'un dépôt, section « Dossier de constat » :
+
+- **PDF travaux** (enlèvement) : lieu, date et heure, objet, photos de l'objet. Aucune donnée personnelle (ni
+  plaque, ni auteur, ni véhicule).
+- **PDF police** (verbalisation), réservé aux dépôts qualifiés « vrai dépôt » : chronologie, photos avant/après,
+  frise, auteur, véhicule, plaques **retenues** seulement (jamais une lecture incertaine ou rejetée par un agent),
+  vérifications, plage horaire à extraire du VMS, empreintes SHA-256 ; **archive ZIP** des pièces originales
+  avec `manifeste-sha256.txt`.
+- **Envoi** par courriel (serveur SMTP de `notifications.email`) aux destinataires `exports.recipients.travaux`
+  et `exports.recipients.police` ; chaque téléchargement et envoi est consigné sur la fiche (qui, quand, à qui,
+  empreinte). Le sujet du courriel ne contient jamais de plaque.
+- `depotwatch export-dossier N --kind travaux|police [--out F] [--send]`.
+
 ## Interface web
 
 - **Alertes** : liste des dépôts (miniature, caméra, heure, statut), filtres.

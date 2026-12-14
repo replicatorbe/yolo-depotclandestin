@@ -120,6 +120,37 @@
     {% endif %}
   </section>
 
+  <section id="dossier">
+    <h2>Dossier de constat</h2>
+    <p class="muted">Service travaux : enlèvement, sans aucune donnée personnelle.
+      Police : dossier complet (plaques retenues, références VMS, empreintes), réservé aux vrais dépôts.</p>
+    <div class="buttons">
+      <a class="btn" href="/deposits/{{ d.id }}/dossier/travaux.pdf">PDF travaux</a>
+      {% if export_recipients.get('travaux') %}
+      <form method="post" action="/deposits/{{ d.id }}/dossier/travaux/send" class="inline">
+        <button class="btn ok" title="{{ export_recipients['travaux'] | join(', ') }}">Envoyer au service travaux</button></form>
+      {% endif %}
+      {% if d.status.value == 'true_positive' %}
+      <a class="btn" href="/deposits/{{ d.id }}/dossier/police.pdf">PDF police</a>
+      <a class="btn" href="/deposits/{{ d.id }}/dossier/police.zip">Archive police (pièces + empreintes)</a>
+      {% if export_recipients.get('police') %}
+      <form method="post" action="/deposits/{{ d.id }}/dossier/police/send" class="inline">
+        <button class="btn ko" title="{{ export_recipients['police'] | join(', ') }}"
+                onclick="return confirm('Envoyer le dossier complet (avec plaque éventuelle) à la police ?')">Envoyer à la police</button></form>
+      {% endif %}
+      {% else %}
+      <span class="muted">Dossier police : qualifier d'abord en « Vrai dépôt ».</span>
+      {% endif %}
+    </div>
+    {% if exports %}
+    <ul class="muted">{% for e in exports %}
+      <li>{{ e.ts[:16] | replace('T', ' ') }} — {{ e.kind }} — {{ {'send': 'envoi', 'download-pdf': 'téléchargement PDF', 'download-zip': 'téléchargement archive'}.get(e.action, e.action) }}
+        par {{ e.user }}{% if e.recipients %} à {{ e.recipients }}{% endif %} —
+        {{ 'ok' if e.ok else 'échec : ' ~ e.error }} <small title="empreinte SHA-256 du PDF">{{ e.sha256[:12] }}…</small></li>
+    {% endfor %}</ul>
+    {% endif %}
+  </section>
+
   <section>
     <h2>Qualifier l'alerte</h2>
     <form method="post" action="/deposits/{{ d.id }}/status" class="qualify">

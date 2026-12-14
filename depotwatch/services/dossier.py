@@ -111,8 +111,7 @@ def _pieces(dep, kind: str, store, include_video: bool) -> list[tuple[str, str, 
             ("Après le dépôt", dep.after_path),
             ("Frise avant le fait", dep.timeline_path),
             ("Auteur probable au contact de l'objet", dep.author_path),
-            ("Passage", dep.visit_path),
-        ]
+        ]  # l'image « passage » est exclue : un autre usager (et sa plaque) y figure souvent au premier plan
         if folder is not None:
             want += [("Véhicule lu sur la vidéo HD", str(folder.relative_to(store.root) / "vehicule_hd.jpg")),
                      ("Plaque lue sur la vidéo HD", str(folder.relative_to(store.root) / "plaque_hd.jpg"))]  # fmt: skip
@@ -222,7 +221,7 @@ def _pdf(dep, kind, cfg, camera_name, user, now, pieces, hashes, plates, repo, c
         story.append(KeepTogether([P(f"<b>{title}</b>"), img, Spacer(1, 4 * mm)]))
 
     story += [P("Intégrité et traçabilité", st["Heading3"]), P(DISCLAIMER, small)]
-    if kind == "police":
+    if kind == "police" and pieces:
         ht = Table([[P(n, small), P(hashes[n], small)] for _, n, _ in pieces], colWidths=[40 * mm, 138 * mm])
         ht.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.2, colors.lightgrey)]))
         story += [P("Empreintes SHA-256 des pièces (archive jointe, manifeste-sha256.txt) :", small), ht]
