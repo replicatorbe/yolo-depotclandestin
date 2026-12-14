@@ -71,12 +71,10 @@ monitoring:                   # supervision : un message par panne, un au retour
   disk_min_free_pct: 10
   plates_error_after_s: 900
 
-exports:                      # dossier de constat (PDF) ; envoi par le serveur SMTP de notifications.email
+exports:                      # constat (PDF + archive) ; envoi par le serveur SMTP de notifications.email
   site_name: ""               # en-tête, ex. « Commune de … — service environnement »
-  recipients:
-    travaux: []               # ex. [travaux@commune.example]
-    police: []                # ex. [environnement@police.example]
-  max_attachment_mb: 15       # archive police jointe si elle ne dépasse pas cette taille
+  recipients: []              # tous les destinataires, ex. [travaux@commune.example, environnement@police.example]
+  max_attachment_mb: 15       # archive jointe si elle ne dépasse pas cette taille
 
 hd_plate:                     # plaque lue sur l'enregistrement HD de la caméra du dépôt (extra « alpr »)
   enabled: false              # nécessite crosscheck.milestone (lecture seule du VMS) ; cadre légal : voir README

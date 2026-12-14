@@ -60,49 +60,44 @@ def setup(tmp_path):
     return repo, store, dep, cfg
 
 
-def text_of(pdf: bytes) -> bytes:
-    return pdf  # PDF non compressé en test : le texte se lit directement
+FORBIDDEN = (b"verbalis", b"Verbalis", b"amende", b"sanction", b" PV ")
 
 
-def test_travaux_has_no_personal_data(setup):
+def test_single_constat_has_everything_and_neutral_wording(setup):
     repo, store, dep, cfg = setup
-    d = build(dep, "travaux", repo, store, cfg, "Bulle à verre", "agent1", compress=False)
-    pdf = text_of(d.pdf)
-    assert pdf.startswith(b"%PDF") and b"Service travaux" in pdf
-    assert b"2ABC123" not in pdf and b"2-ABC-123" not in pdf and b"1QQQ555" not in pdf
-    assert b"auteur" not in pdf.lower() and b"plaque" not in pdf.lower()
-    assert d.zip is None and len(d.sha256) == 64
-    assert d.images == ["annotee.jpg", "apres.jpg"]
-
-
-def test_police_contains_retained_plate_hashes_and_vms_reference(setup):
-    repo, store, dep, cfg = setup
-    d = build(dep, "police", repo, store, cfg, "Bulle à verre", "agent1", compress=False)
-    pdf = text_of(d.pdf)
+    d = build(dep, repo, store, cfg, "Bulle à verre", "agent1", compress=False)
+    pdf = d.pdf
+    assert pdf.startswith(b"%PDF") and b"Constat de d" in pdf
     assert b"2-ABC-123" in pdf  # plaque lue sur la vidéo HD (retenue)
-    assert b"1QQQ555" not in pdf  # lecture ANPR incertaine : jamais dans le dossier
+    assert b"1QQQ555" not in pdf  # lecture ANPR incertaine : jamais dans le constat
+    assert b"Enl" in pdf and b"services comp" in pdf  # suites possibles, sans rien imposer
     assert b"SHA-256" in pdf and b"VMS" in pdf and b"agent1" in pdf
+    assert not any(w in pdf for w in FORBIDDEN)
+    assert d.images[:2] == ["annotee.jpg", "avant.jpg"] and "passage.jpg" not in d.images
     z = zipfile.ZipFile(io.BytesIO(d.zip))
     names = set(z.namelist())
-    assert {"dossier.pdf", "manifeste-sha256.txt", "auteur.jpg", "sequence.mp4"} <= names
-    assert "passage.jpg" not in names  # autres usagers au premier plan : jamais dans le dossier
-    manifest = z.read("manifeste-sha256.txt").decode()
-    assert "auteur.jpg" in manifest and d.sha256 in manifest
+    assert {"constat.pdf", "manifeste-sha256.txt", "auteur.jpg", "sequence.mp4"} <= names
+    assert "passage.jpg" not in names  # autres usagers au premier plan : jamais dans le constat
+    assert d.sha256 in z.read("manifeste-sha256.txt").decode()
 
 
-def test_police_rejected_plate_is_excluded(setup):
+def test_rejected_plate_is_excluded(setup):
     repo, store, dep, cfg = setup
     repo.add_plate_feedback(dep.id, 0, "wrong", "agent1", T0)
-    pdf = build(dep, "police", repo, store, cfg, "Bulle", "agent1", compress=False).pdf
+    pdf = build(dep, repo, store, cfg, "Bulle", "agent1", compress=False).pdf
     assert b"2-ABC-123" not in pdf and b"Aucune plaque retenue" in pdf
 
 
-def test_police_requires_true_positive(setup):
+def test_constat_requires_true_positive(setup):
     repo, store, dep, cfg = setup
     dep.status = DepositStatus.TO_REVIEW
     with pytest.raises(DossierRefused):
-        build(dep, "police", repo, store, cfg, "Bulle", "agent1")
-    assert build(dep, "travaux", repo, store, cfg, "Bulle", "agent1").pdf.startswith(b"%PDF")
+        build(dep, repo, store, cfg, "Bulle", "agent1")
+
+
+def test_old_per_service_recipients_are_merged():
+    cfg = ExportsConfig(recipients={"travaux": ["a@example.org"], "police": ["b@example.org", "a@example.org"]})
+    assert cfg.recipients == ["a@example.org", "b@example.org"]
 
 
 class FakeSMTP:
@@ -130,29 +125,32 @@ class FakeSMTP:
         FakeSMTP.sent.append(msg)
 
 
-def test_send_records_export_and_never_puts_plate_in_subject(setup, monkeypatch):
+def test_send_one_mail_to_all_recipients_and_records_it(setup, monkeypatch):
     repo, store, dep, cfg = setup
     import depotwatch.services.dossier as mod
 
     monkeypatch.setattr(mod.smtplib, "SMTP", FakeSMTP)
     mail = NotificationsConfig().email.model_copy(update={"host": "smtp.example.org", "sender": "dw@example.org"})
-    d = build(dep, "police", repo, store, cfg, "Bulle", "agent1")
-    assert send(d, dep, "police", cfg, mail, repo, "agent1")
+    d = build(dep, repo, store, cfg, "Bulle", "agent1")
+    n = len(FakeSMTP.sent)
+    assert send(d, dep, cfg, mail, repo, "agent1")
+    assert len(FakeSMTP.sent) == n + 1
     msg = FakeSMTP.sent[-1]
-    assert msg["To"] == "pol@example.org" and "2ABC123" not in msg["Subject"] and "2-ABC-123" not in msg["Subject"]
-    assert {p.get_filename() for p in msg.iter_attachments()} >= {f"constat-{dep.id}-police.pdf"}
+    assert msg["To"] == "travaux@example.org, pol@example.org"
+    assert "2ABC123" not in msg["Subject"] and "2-ABC-123" not in msg["Subject"]
+    assert {p.get_filename() for p in msg.iter_attachments()} == {f"constat-{dep.id}.pdf", f"constat-{dep.id}.zip"}
     FakeSMTP.fail = True
-    assert not send(d, dep, "police", cfg, mail, repo, "agent1")
+    assert not send(d, dep, cfg, mail, repo, "agent1")
     FakeSMTP.fail = False
     log = repo.exports_for(dep.id)
-    assert [(e["kind"], e["action"], e["ok"]) for e in log] == [("police", "send", 1), ("police", "send", 0)]
+    assert [(e["kind"], e["action"], e["ok"]) for e in log] == [("constat", "send", 1), ("constat", "send", 0)]
     assert log[0]["sha256"] == d.sha256 and "pol@example.org" in log[0]["recipients"]
 
 
 def test_send_without_recipients_is_refused(setup):
     repo, store, dep, cfg = setup
-    cfg = cfg.model_copy(update={"recipients": {}})
+    cfg = cfg.model_copy(update={"recipients": []})
     mail = NotificationsConfig().email.model_copy(update={"host": "smtp.example.org", "sender": "dw@example.org"})
-    d = build(dep, "travaux", repo, store, cfg, "Bulle", "agent1")
+    d = build(dep, repo, store, cfg, "Bulle", "agent1")
     with pytest.raises(DossierRefused):
-        send(d, dep, "travaux", cfg, mail, repo, "agent1")
+        send(d, dep, cfg, mail, repo, "agent1")

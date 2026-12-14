@@ -546,7 +546,7 @@ def cmd_identify_vehicle(args: argparse.Namespace) -> int:
 
 
 def cmd_export_dossier(args: argparse.Namespace) -> int:
-    """Dossier de constat d'un dépôt (spec 019) : PDF (et archive police), envoi éventuel."""
+    """Constat d'un dépôt (specs 019-020) : PDF + archive des pièces, envoi éventuel à tous les destinataires."""
     import getpass
 
     from depotwatch.models.repository import DepositRepository
@@ -562,19 +562,17 @@ def cmd_export_dossier(args: argparse.Namespace) -> int:
     user = f"cli:{getpass.getuser()}"
     names = {c.id: c.name for c in cfg.cameras}
     try:
-        d = build(dep, args.kind, repo, EvidenceStore(cfg.evidence_dir), cfg.exports,
+        d = build(dep, repo, EvidenceStore(cfg.evidence_dir), cfg.exports,
                   names.get(dep.camera_id, dep.camera_id), user)  # fmt: skip
         out = Path(args.out or d.filename)
         out.write_bytes(d.pdf)
+        out.with_suffix(".zip").write_bytes(d.zip)
         now = datetime.now().astimezone()
-        repo.add_export(dep.id, args.kind, "download-pdf", user, None, d.sha256, True, None, now)
-        if args.kind == "police":
-            repo.log_plate_access(dep.id, user, now)
-            if d.zip:
-                out.with_suffix(".zip").write_bytes(d.zip)
-        print(f"{out} écrit (SHA-256 {d.sha256})" + (f" et {out.with_suffix('.zip')}" if d.zip else ""))
+        repo.add_export(dep.id, d.kind, "download-pdf", user, None, d.sha256, True, None, now)
+        repo.log_plate_access(dep.id, user, now)
+        print(f"{out} et {out.with_suffix('.zip')} écrits (SHA-256 du constat {d.sha256})")
         if args.send:
-            ok = send(d, dep, args.kind, cfg.exports, cfg.notifications.email, repo, user)
+            ok = send(d, dep, cfg.exports, cfg.notifications.email, repo, user)
             print("envoyé" if ok else "envoi échoué (consigné)")
     except DossierRefused as exc:
         print(f"refusé : {exc}")
@@ -858,11 +856,10 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--judge-min", type=float, default=0.35, help="score minimal du juge (ombres, reflets écartés)")
     pr.set_defaults(func=cmd_prospect)
 
-    ed = sub.add_parser("export-dossier", help="dossier de constat PDF (travaux ou police), envoi éventuel")
+    ed = sub.add_parser("export-dossier", help="constat PDF + archive des pièces, envoi éventuel")
     ed.add_argument("deposit", type=int)
-    ed.add_argument("--kind", choices=("travaux", "police"), required=True)
-    ed.add_argument("--out", help="fichier PDF (défaut : constat-<n°>-<service>.pdf)")
-    ed.add_argument("--send", action="store_true", help="envoyer aux destinataires configurés")
+    ed.add_argument("--out", help="fichier PDF (défaut : constat-<n°>.pdf ; archive à côté en .zip)")
+    ed.add_argument("--send", action="store_true", help="envoyer à tous les destinataires configurés")
     ed.set_defaults(func=cmd_export_dossier)
 
     hp = sub.add_parser("hd-plate", help="lire la plaque d'un dépôt sur l'enregistrement HD (spec 018)")

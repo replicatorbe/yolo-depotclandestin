@@ -196,13 +196,24 @@ class MilestoneConfig(BaseModel):
 
 
 class ExportsConfig(BaseModel):
-    """Dossier de constat (spec 019) : PDF « travaux » (sans donnée personnelle) et « police » (complet).
-    L'envoi utilise le serveur SMTP des notifications (notifications.email)."""
+    """Constat de dépôt (specs 019-020) : un seul document pour tous les destinataires (service travaux,
+    police…). L'envoi utilise le serveur SMTP des notifications (notifications.email)."""
 
-    site_name: str = Field("", description="en-tête des dossiers, ex. « Commune de … — service environnement »")
-    recipients: dict[str, list[str]] = Field(default_factory=dict, description="{travaux: [...], police: [...]}")
+    site_name: str = Field("", description="en-tête du constat, ex. « Commune de … — service environnement »")
+    recipients: list[str] = Field(default_factory=list, description="destinataires du constat (un seul envoi)")
     max_attachment_mb: float = Field(15, gt=0, description="au-delà, l'archive police n'est pas jointe")
     include_video: bool = True
+
+    @field_validator("recipients", mode="before")
+    @classmethod
+    def _merge_services(cls, v):
+        """Ancienne forme par service ({travaux: [...], police: [...]}) : fusionnée en une seule liste."""
+        if isinstance(v, dict):
+            out: list[str] = []
+            for addrs in v.values():
+                out += [a for a in (addrs or []) if a not in out]
+            return out
+        return v or []
 
 
 class HdPlateConfig(BaseModel):

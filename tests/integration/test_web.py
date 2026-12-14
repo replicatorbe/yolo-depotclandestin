@@ -288,7 +288,7 @@ def test_hd_plate_section_shows_pattern_logs_access_and_takes_feedback(tmp_path)
     assert "1-AB?-123" not in page and "rejetée par un agent" in page
 
 
-def test_dossier_download_and_send_from_the_deposit_page(tmp_path, monkeypatch):
+def test_constat_download_and_send_from_the_deposit_page(tmp_path, monkeypatch):
     import depotwatch.services.dossier as mod
 
     sent = []
@@ -311,20 +311,22 @@ def test_dossier_download_and_send_from_the_deposit_page(tmp_path, monkeypatch):
 
     monkeypatch.setattr(mod.smtplib, "SMTP", FakeSMTP)
     cfg = make_cfg(tmp_path)
-    cfg.exports.recipients = {"travaux": ["travaux@example.org"], "police": ["pol@example.org"]}
+    cfg.exports.recipients = ["travaux@example.org", "pol@example.org"]
     cfg.notifications.email.host, cfg.notifications.email.sender = "smtp.example.org", "dw@example.org"
     repo = DepositRepository(cfg.db_path)
     dep = repo.add(Deposit("cam1", DepositStatus.CONFIRMED, NOW, NOW, [0.1, 0.1, 0.2, 0.2], 0.01, NOW))
     client = TestClient(create_app(cfg, repo, {}))
     page = client.get(f"/deposits/{dep.id}").text
-    assert "PDF travaux" in page and "Envoyer au service travaux" in page and "PDF police" not in page
-    r = client.get(f"/deposits/{dep.id}/dossier/travaux.pdf")
-    assert r.status_code == 200 and r.content.startswith(b"%PDF") and "attachment" in r.headers["content-disposition"]
-    assert client.get(f"/deposits/{dep.id}/dossier/police.pdf").status_code == 409  # pas encore qualifié
-    assert client.post(f"/deposits/{dep.id}/dossier/travaux/send").status_code in (200, 303)
-    assert sent and sent[0]["To"] == "travaux@example.org"
+    assert "Qualifier d'abord" in page and "constat.pdf" not in page
+    assert client.get(f"/deposits/{dep.id}/constat.pdf").status_code == 409  # pas encore qualifié
     client.post(f"/deposits/{dep.id}/status", data={"status": "true_positive"})
-    assert client.get(f"/deposits/{dep.id}/dossier/police.zip").status_code == 200
-    assert len(repo.plate_accesses(dep.id)) >= 1
     page = client.get(f"/deposits/{dep.id}").text
-    assert "Envoyer à la police" in page and "téléchargement archive" in page and "travaux@example.org" in page
+    assert "Constat (PDF)" in page and "Archive" in page and "Envoyer (2 destinataires)" in page
+    r = client.get(f"/deposits/{dep.id}/constat.pdf")
+    assert r.status_code == 200 and r.content.startswith(b"%PDF") and "attachment" in r.headers["content-disposition"]
+    assert client.get(f"/deposits/{dep.id}/constat.zip").status_code == 200
+    assert client.post(f"/deposits/{dep.id}/constat/send").status_code in (200, 303)
+    assert len(sent) == 1 and sent[0]["To"] == "travaux@example.org, pol@example.org"
+    assert len(repo.plate_accesses(dep.id)) >= 2
+    page = client.get(f"/deposits/{dep.id}").text
+    assert "téléchargement de l’archive" in page and "pol@example.org" in page
