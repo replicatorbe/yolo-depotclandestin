@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 
 from depotwatch.config import CameraConfig, CrosscheckConfig
+from depotwatch.crosscheck.sources import truncated
 from depotwatch.datasets.timelapse import TimelapseMiner
 from depotwatch.models.domain import BBox, Deposit, DepositStatus
 from depotwatch.views.renderer import render_deposit
@@ -30,6 +31,7 @@ class RunResult:
     proposals: int = 0
     matched: int = 0
     missed: int = 0
+    damaged: int = 0  # images clés tronquées écartées (spec 025)
     skipped: bool = False
     error: str | None = None
 
@@ -81,6 +83,9 @@ def run_crosscheck(
         miner = TimelapseMiner(watch.points, detector, judge=judge, judge_min=0.05)
         proposals = []
         for ts, img in source.frames(start, end):
+            if truncated(img):  # défense en profondeur : toute source, jamais dans la référence ni « avant »
+                res.damaged += 1
+                continue
             res.frames += 1
             proposals += miner.feed(ts, img)
         alerts = repo.deposits_between(camera.id, start - timedelta(hours=1), end + timedelta(hours=1))
@@ -141,10 +146,12 @@ def run_crosscheck(
         round(time.monotonic() - t0, 1),
     )
     log.info(
-        "contrôle croisé %s %s : %d images, %d proposition(s), %d retrouvée(s), %d manquée(s) possible(s)",
+        "contrôle croisé %s %s : %d images (%d abîmée(s) écartée(s)), %d proposition(s), %d retrouvée(s), "
+        "%d manquée(s) possible(s)",
         camera.id,
         key,
         res.frames,
+        res.damaged,
         res.proposals,
         res.matched,
         res.missed,

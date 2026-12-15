@@ -161,16 +161,22 @@ def filetime(head: bytes) -> datetime | None:
 def truncated(img: np.ndarray) -> bool:
     """Image clé tronquée : ffmpeg prolonge la dernière ligne décodée en stries verticales jusqu'en bas.
 
-    Les colonnes varient d'une à l'autre mais plus du tout de haut en bas ; une image uniforme (brouillard)
-    ne varie dans aucun sens et n'est pas prise pour une image tronquée.
+    Dans le bas de l'image (3 % de la hauteur), chaque ligne est presque identique à la précédente : une
+    vraie scène n'a pas cela (le capteur ajoute du bruit). On prend la médiane de l'écart d'une ligne à
+    l'autre, qui ignore les quelques lignes du bord retouchées par la compression JPEG. Il faut aussi que
+    ces lignes varient de gauche à droite, au moins 5 fois plus que de haut en bas : une zone uniforme
+    (bandeau d'incrustation, nuit noire) ne varie dans aucun sens, une scène douce (brouillard) varie
+    autant dans les deux. Les stries d'une image 4K sont douces : on compare les deux sens plutôt que
+    d'exiger un contraste minimal (spec 025).
     """
     g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32) if img.ndim == 3 else img.astype(np.float32)
-    band = g[int(g.shape[0] * 0.9) :]
-    if band.shape[0] < 3 or band.shape[1] < 3:
+    h, w = g.shape
+    if h < 10 or w < 3:
         return False
-    vertical = float(np.mean(np.abs(np.diff(band, axis=0))))
+    band = g[h - max(4, int(0.03 * h)) :]
+    vertical = float(np.median(np.mean(np.abs(np.diff(band, axis=0)), axis=1)))
     horizontal = float(np.mean(np.abs(np.diff(band, axis=1))))
-    return vertical < 0.3 and horizontal > 1.0
+    return vertical < 0.3 and horizontal > max(0.3, 5 * vertical)  # stries : bien plus nettes en largeur
 
 
 def video_codec(data: bytes) -> str:
