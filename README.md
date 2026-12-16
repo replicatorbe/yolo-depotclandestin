@@ -257,10 +257,18 @@ reverse proxy HTTPS devant si l'accès dépasse le réseau local.
 ## Notifications (désactivées par défaut)
 
 - **Webhook** : POST JSON (`event`, `deposit_id`, `camera_id`, `appeared_at`, `url`, `text`…). Le champ
-  `text` est lisible tel quel par Teams, Mattermost ou Slack.
+  `text` est lisible tel quel par Slack, Mattermost, Rocket.Chat ou Google Chat (Teams exige son propre
+  format de carte : non pris en charge).
 - **Courriel** SMTP avec l'image « après » en pièce jointe.
 - **TCP** : chaîne texte envoyée à un VMS qui sait déclencher une alarme ou un signet sur
   réception, comme les « generic events » de Milestone XProtect.
+- **Synthèse du matin** (`notifications.daily_summary`, désactivée par défaut) : chaque jour à l'heure
+  choisie (7 h par défaut, après le contrôle de nuit), un courriel (et le webhook s'il est actif) avec les
+  dépôts apparus depuis la synthèse précédente (en direct et par le contrôle de nuit, avec leurs liens), le
+  nombre de dépôts encore à qualifier, le résultat du contrôle de nuit, l'état des caméras et les incidents
+  de supervision (conservés 90 jours). Sujet « rien à signaler » quand tout va bien : le message prouve
+  aussi que le système tourne. Une seule synthèse par jour (redémarrages compris), rattrapée le jour même si
+  le service était arrêté, nouvel essai toutes les 15 min en cas d'échec d'envoi. Jamais de plaque.
 
 ## Modèle spécialisé « objets de dépôt » (optionnel)
 

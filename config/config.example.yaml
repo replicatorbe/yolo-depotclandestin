@@ -26,6 +26,9 @@ web:
 notifications:
   camera_events: false        # prévenir aussi d'une image dégradée (buée sur le dôme, éblouissement)
   system_events: null         # supervision (pannes) : null = actif dès qu'un canal l'est
+  daily_summary:              # synthèse du matin : dépôts, en attente, contrôle de nuit, incidents
+    enabled: false
+    hour: 7                   # après le contrôle de nuit (crosscheck.hour)
   webhook:
     enabled: false
     url: null                 # ex. ${DEPOTWATCH_WEBHOOK_URL}

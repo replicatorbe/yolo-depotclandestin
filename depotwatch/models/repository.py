@@ -162,6 +162,18 @@ CREATE TABLE IF NOT EXISTS crosscheck_runs (
     duration_s REAL,
     UNIQUE (day, camera_id)
 );
+CREATE TABLE IF NOT EXISTS system_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    label TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_system_events_at ON system_events(at);
+CREATE TABLE IF NOT EXISTS daily_summaries (
+    day TEXT PRIMARY KEY,
+    sent_at TEXT NOT NULL
+);
 """
 
 _COLUMNS = (
@@ -548,6 +560,55 @@ class DepositRepository:
                 (camera_id, _iso(t1), _iso(t2)),
             ).fetchall()
         return [self._from_row(r) for r in rows]
+
+    # -- synthèse quotidienne et incidents (spec 026) ----------------------------------------
+
+    def add_system_event(self, at: datetime, kind: str, key: str, label: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO system_events (at, kind, key, label) VALUES (?,?,?,?)", (_iso(at), kind, key, label)
+            )
+
+    def system_events_between(self, t1: datetime, t2: datetime) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT at, kind, key, label FROM system_events WHERE at >= ? AND at <= ? ORDER BY at, id",
+                (_iso(t1), _iso(t2)),
+            ).fetchall()
+        return [{**dict(r), "at": _dt(r["at"])} for r in rows]
+
+    def purge_system_events(self, before: datetime) -> int:
+        with self._lock, self._conn:
+            return self._conn.execute("DELETE FROM system_events WHERE at < ?", (_iso(before),)).rowcount
+
+    def summary_sent(self, day: str) -> bool:
+        with self._lock:
+            return self._conn.execute("SELECT 1 FROM daily_summaries WHERE day=?", (day,)).fetchone() is not None
+
+    def mark_summary_sent(self, day: str, at: datetime) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("INSERT OR REPLACE INTO daily_summaries (day, sent_at) VALUES (?,?)", (day, _iso(at)))
+
+    def last_summary_at(self) -> datetime | None:
+        with self._lock:
+            row = self._conn.execute("SELECT MAX(sent_at) FROM daily_summaries").fetchone()
+        return _dt(row[0]) if row and row[0] else None
+
+    def deposits_confirmed_between(self, t1: datetime, t2: datetime) -> list[Deposit]:
+        """Dépôts confirmés (en direct ou par le contrôle de nuit) dans la période, toutes caméras."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM deposits WHERE confirmed_at > ? AND confirmed_at <= ? ORDER BY appeared_at, id",
+                (_iso(t1), _iso(t2)),
+            ).fetchall()
+        return [self._from_row(r) for r in rows]
+
+    def pending_count(self) -> int:
+        """Dépôts pas encore qualifiés par un agent (détecté ou incertain), toutes dates."""
+        with self._lock:
+            return self._conn.execute(
+                "SELECT COUNT(*) FROM deposits WHERE status IN ('confirmed','to_review')"
+            ).fetchone()[0]
 
     def recall_estimate(self) -> dict:
         """Rappel estimé = vrais dépôts vus en direct / (vus en direct + manqués confirmés par le contrôle croisé)."""

@@ -154,9 +154,17 @@ class TcpConfig(BaseModel):
     message: str = "DEPOT_{camera_id}"
 
 
+class DailySummaryConfig(BaseModel):
+    """Synthèse du matin (spec 026) : dépôts des dernières 24 h, en attente, contrôle de nuit, incidents."""
+
+    enabled: bool = False
+    hour: int = Field(7, ge=0, le=23, description="heure d'envoi (après le contrôle de nuit)")
+
+
 class NotificationsConfig(BaseModel):
     camera_events: bool = Field(False, description="prévenir aussi d'une image dégradée (buée, éblouissement)")
     system_events: bool | None = Field(None, description="supervision (pannes) : défaut = actif si un canal l'est")
+    daily_summary: DailySummaryConfig = DailySummaryConfig()
     webhook: WebhookConfig = WebhookConfig()
     email: EmailConfig = EmailConfig()
     tcp: TcpConfig = TcpConfig()

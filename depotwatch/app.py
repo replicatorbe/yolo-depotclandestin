@@ -87,6 +87,8 @@ class Application:
             threading.Thread(target=self.plates.run_forever, name="plates", daemon=True).start()
         self.supervisor.plates = self.plates
         threading.Thread(target=self._supervision_loop, name="supervision", daemon=True).start()
+        if self.cfg.notifications.daily_summary.enabled:
+            threading.Thread(target=self._summary_loop, name="daily-summary", daemon=True).start()
         from depotwatch.services.supervisor import sd_notify
 
         sd_notify("READY=1")
@@ -134,13 +136,60 @@ class Application:
 
         return _Scorer(self.judge)
 
+    # -- synthèse quotidienne (spec 026) ----------------------------------------------------
+    def record_system_events(self, events, now: datetime | None = None) -> None:
+        """Incidents de supervision gardés en base : la synthèse les relit (sinon perdus au redémarrage)."""
+        now = now or datetime.now().astimezone()
+        for e in events:
+            self.repo.add_system_event(now, e.kind, e.key, e.label)
+
+    def camera_statuses(self, now: datetime | None = None) -> list:
+        from depotwatch.services.daily_summary import CameraStatus
+
+        now = now or datetime.now().astimezone()
+        out = []
+        for cid, cam in self.cameras.items():
+            last = getattr(cam, "last_frame_at", None)
+            online = last is not None and (now - last).total_seconds() <= self.cfg.monitoring.offline_after_s
+            out.append(CameraStatus(cid, getattr(cam.cfg, "name", cid), online, last))
+        return out
+
+    def summary_tick(self, now: datetime | None = None) -> bool:
+        """Envoie la synthèse si elle est due ; consignée seulement si au moins un canal a réussi."""
+        from depotwatch.services.daily_summary import build_summary, period_start, summary_due
+
+        now = now or datetime.now().astimezone()
+        if not summary_due(self.cfg.notifications.daily_summary, self.repo, now, getattr(self, "_summary_retry", None)):
+            return False
+        s = build_summary(self.repo, self.camera_statuses(now), period_start(self.repo, now), now,
+                          self.cfg.web.public_url)  # fmt: skip
+        results = self.notifier.notify_text(s.subject, s.text)
+        if results and any(results.values()):
+            self.repo.mark_summary_sent(now.date().isoformat(), now)
+            self._summary_retry = None
+            log.info("synthèse quotidienne envoyée : %s", s.subject)
+            return True
+        self._summary_retry = now + timedelta(minutes=15)
+        log.warning("synthèse quotidienne non envoyée (%s) : nouvel essai dans 15 min", results or "aucun canal actif")
+        return False
+
+    def _summary_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.summary_tick()
+            except Exception:  # noqa: BLE001
+                log.exception("synthèse quotidienne : erreur")
+            self._stop.wait(60)
+
     def _supervision_loop(self) -> None:
         """Pannes (un message par épisode) et battement du chien de garde systemd."""
         from depotwatch.services.supervisor import sd_notify
 
         while not self._stop.is_set():
             try:
-                for event in self.supervisor.check():
+                events = self.supervisor.check()
+                self.record_system_events(events)
+                for event in events:
                     self.notifier.notify_system_event(event.kind, event.label)
                 sd_notify("WATCHDOG=1")
             except Exception:  # noqa: BLE001
@@ -247,6 +296,7 @@ class Application:
         while not self._stop.is_set():
             try:
                 purge(self.repo, self.store, self.cfg.retention_days)
+                self.repo.purge_system_events(datetime.now().astimezone() - timedelta(days=90))
                 self.purge_prospection()
                 self.calibrate_plates()
             except Exception:  # noqa: BLE001

@@ -144,6 +144,25 @@ class Notifier:
                 results[name] = False
         return results
 
+    def notify_text(self, subject: str, text: str) -> dict[str, bool]:
+        """Message texte libre (synthèse quotidienne, spec 026) : courriel et webhook actifs, sans pièce jointe."""
+        payload = {"event": "summary.daily", "at": datetime.now().astimezone().isoformat(), "subject": subject,
+                   "text": text}  # fmt: skip
+        results: dict[str, bool] = {}
+        for name, on, send in (
+            ("webhook", self.cfg.webhook.enabled, lambda: self._webhook(payload)),
+            ("email", self.cfg.email.enabled, lambda: self._email_text(subject, payload)),
+        ):
+            if not on:
+                continue
+            try:
+                send()
+                results[name] = True
+            except Exception as exc:  # noqa: BLE001
+                log.warning("notification %s échouée : %s", name, safe_error(exc))
+                results[name] = False
+        return results
+
     def _email_text(self, subject: str, payload: dict) -> None:
         c = self.cfg.email
         if not (c.host and c.sender and c.recipients):
