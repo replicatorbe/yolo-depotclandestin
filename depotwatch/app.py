@@ -150,7 +150,8 @@ class Application:
         out = []
         for cid, cam in self.cameras.items():
             last = getattr(cam, "last_frame_at", None)
-            online = last is not None and (now - last).total_seconds() <= self.cfg.monitoring.offline_after_s
+            ref = last or self.supervisor.started_at  # même délai de grâce que la supervision au démarrage
+            online = (now - ref).total_seconds() <= self.cfg.monitoring.offline_after_s
             out.append(CameraStatus(cid, getattr(cam.cfg, "name", cid), online, last))
         return out
 
@@ -174,6 +175,7 @@ class Application:
         return False
 
     def _summary_loop(self) -> None:
+        self._stop.wait(60)  # laisser les caméras se connecter : la synthèse décrit leur état réel
         while not self._stop.is_set():
             try:
                 self.summary_tick()

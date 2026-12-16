@@ -149,3 +149,16 @@ def test_supervision_events_are_recorded(tmp_path):
     ev = app.repo.system_events_between(NOW - timedelta(minutes=1), NOW + timedelta(minutes=1))
     assert [(e["kind"], e["label"]) for e in ev] == [("problème", "disque presque plein (5 % libre)")]
     app.repo.close()
+
+
+def test_camera_not_reported_offline_right_after_service_start(tmp_path):
+    """Envoi juste après un redémarrage : même délai de grâce que la supervision (pas de fausse panne)."""
+    from depotwatch.app import Application
+    from tests.integration.test_web import make_cfg
+
+    app = Application(make_cfg(tmp_path), detector=NullDetector(), sources={"cam1": object()})
+    start = app.supervisor.started_at
+    assert app.cameras["cam1"].last_frame_at is None
+    assert app.camera_statuses(start + timedelta(seconds=5))[0].online  # pas encore d'image : en démarrage
+    assert not app.camera_statuses(start + timedelta(minutes=6))[0].online  # toujours rien : hors ligne
+    app.repo.close()
