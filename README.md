@@ -332,7 +332,14 @@ reverse proxy HTTPS devant si l'accès dépasse le réseau local.
 - **Webhook** : POST JSON (`event`, `deposit_id`, `camera_id`, `appeared_at`, `url`, `text`…). Le champ
   `text` est lisible tel quel par Slack, Mattermost, Rocket.Chat ou Google Chat (Teams exige son propre
   format de carte : non pris en charge).
-- **Courriel** SMTP avec l'image « après » en pièce jointe.
+- **Courriel** SMTP, pour juger d'un coup d'œil sans ouvrir l'interface :
+  - dans le corps, une **image de synthèse** : vue d'ensemble avec l'objet apparu dans un cadre rouge,
+    entouré d'un cercle s'il est petit, puis gros plans **avant / après** au même cadrage ;
+  - le résumé des vérifications : auteur probable, véhicule, modèle, juge. Jamais de plaque ;
+  - en pièces jointes : la synthèse, l'image annotée (scène entière, objet en rouge), la frise de gros plans
+    (−10 min, −3 min, −30 s, après) et l'image « après » brute.
+
+  Si une image manque, le courriel part quand même avec ce qui existe.
 - **TCP** : chaîne texte envoyée à un VMS qui sait déclencher une alarme ou un signet sur
   réception, comme les « generic events » de Milestone XProtect.
 - **Synthèse du matin** (`notifications.daily_summary`, désactivée par défaut) : chaque jour à l'heure

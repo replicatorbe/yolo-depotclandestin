@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import logging
 import smtplib
 import socket
@@ -9,13 +10,17 @@ import threading
 from collections.abc import Callable
 from datetime import datetime
 from email.message import EmailMessage
+from email.utils import make_msgid
 from pathlib import Path
 
+import cv2
 import httpx
+import numpy as np
 
 from depotwatch.config import NotificationsConfig
 from depotwatch.models.domain import Deposit
 from depotwatch.services.detector import label_fr
+from depotwatch.views.renderer import render_alert_card
 
 log = logging.getLogger(__name__)
 
@@ -199,17 +204,74 @@ class Notifier:
         msg["Subject"] = f"[DepotWatch] Dépôt suspect — {payload['camera_name']} — {dep.appeared_at:%d/%m %H:%M}"
         msg["From"] = c.sender
         msg["To"] = ", ".join(c.recipients)
-        msg.set_content(payload["text"] + "\n\nMessage automatique DepotWatch.")
-        if dep.after_path:
-            img = self.evidence_root / dep.after_path
-            if img.is_file():
-                msg.add_attachment(img.read_bytes(), maintype="image", subtype="jpeg", filename="apres.jpg")
+        card = self._alert_card(dep, payload["camera_name"])
+        lines = [payload["text"], ""]
+        if card is not None:
+            lines.append(
+                "Image de synthèse : l'objet apparu est dans le cadre rouge ; en bas, gros plans avant / après."
+            )
+        else:
+            lines.append("Images jointes : l'objet apparu est dans le cadre rouge (annotee.jpg).")
+        if dep.verification:
+            lines += ["", "Vérifications : " + dep.verification]
+        lines += ["", "Message automatique DepotWatch."]
+        msg.set_content("\n".join(lines))
+        if card is not None:
+            cid = make_msgid(domain="depotwatch")
+            url = payload.get("url")
+            link = f'<p><a href="{html.escape(url)}">{html.escape(url)}</a></p>' if url else ""
+            checks = f"<p><b>Vérifications</b> : {html.escape(dep.verification)}</p>" if dep.verification else ""
+            msg.add_alternative(
+                f"<p>{html.escape(payload['text'])}</p>{link}"
+                "<p>L'objet apparu est dans le <b>cadre rouge</b> ; en bas, gros plans <b>avant / après</b>.</p>"
+                f'<p><img src="cid:{cid[1:-1]}" alt="Synthèse du dépôt" style="max-width:100%"></p>'
+                f"{checks}<p><small>Message automatique DepotWatch.</small></p>",
+                subtype="html",
+            )
+            msg.get_payload()[1].add_related(card, maintype="image", subtype="jpeg", cid=cid)
+            msg.add_attachment(card, maintype="image", subtype="jpeg", filename="synthese.jpg")
+        for rel, name in (
+            (dep.annotated_path, "annotee.jpg"),
+            (dep.timeline_path, "frise.jpg"),
+            (dep.after_path, "apres.jpg"),
+        ):
+            img = self.evidence_root / rel if rel and self.evidence_root else None
+            if img is not None and img.is_file():
+                msg.add_attachment(img.read_bytes(), maintype="image", subtype="jpeg", filename=name)
         with smtplib.SMTP(c.host, c.port, timeout=20) as smtp:
             if c.starttls:
                 smtp.starttls()
             if c.username and c.password:
                 smtp.login(c.username, c.password)
             smtp.send_message(msg)
+
+    def _alert_card(self, dep: Deposit, camera_name: str) -> bytes | None:
+        """Image de synthèse (JPEG) ; None si l'image après manque ou si le rendu échoue (courriel simple)."""
+        try:
+            after = self._read(dep.after_path)
+            if after is None:
+                return None
+            card = render_alert_card(
+                after,
+                self._read(dep.before_path),
+                dep.bbox,
+                f"Depot suspect n {dep.id} - {camera_name} - apparu le {dep.appeared_at:%d/%m/%Y a %H:%M:%S}",
+                f"APRES  {dep.appeared_at:%H:%M:%S}",
+                "AVANT l'apparition",
+            )
+            ok, buf = cv2.imencode(".jpg", card, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            return buf.tobytes() if ok else None
+        except Exception as exc:  # noqa: BLE001 — le courriel part quand même, sans synthèse
+            log.warning("image de synthèse du courriel impossible : %s", exc)
+            return None
+
+    def _read(self, rel: str | None) -> np.ndarray | None:
+        if not rel or self.evidence_root is None:
+            return None
+        path = self.evidence_root / rel
+        if not path.is_file():
+            return None
+        return cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
 
     def _tcp(self, dep: Deposit) -> None:
         c = self.cfg.tcp
