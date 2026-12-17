@@ -72,6 +72,39 @@ Un dépôt n'est pas reconnu par sa forme (les objets sont trop variés) mais pa
   contours. La décision revient alors au juge, et un score intermédiaire donne une fiche « à
   vérifier » montrant le sol vide, à marquer *Fausse alerte* (cela l'intègre à la référence).
 
+### Les modèles utilisés
+
+Repérer qu'un objet est apparu ne demande aucun modèle : c'est une simple comparaison d'images, faite
+avec OpenCV sur l'image réduite à 960×540, deux fois par seconde. Les modèles servent à savoir **qui**
+est dans la scène et **ce qu'est** l'objet. Ils tournent en local, sur processeur, et n'envoient rien
+à l'extérieur.
+
+| Rôle | Modèle | Quand | Réglage |
+|---|---|---|---|
+| **Acteurs** : personnes et véhicules | [Ultralytics YOLO26n](https://docs.ultralytics.com/) pré-entraîné sur COCO (80 classes, détection) | chaque image analysée (2/s) | `detector.model` |
+| **Étiquette de l'objet** : « pneu », « sac-poubelle »… | YOLO26n affiné en détection sur 8 classes : électroménager, carton, meuble, sac-poubelle, matelas, sac plastique, pneu, conteneur. Entraîné sur Open Images, Roboflow et des objets détourés posés sur la scène (voir plus bas) | à la confirmation | `detector.object_model` |
+| **Juge** « dépôt / pas dépôt » | YOLO26s-cls, classifieur à 2 classes (`depot`, `fond`) en 224×224, affiné sur des régions découpées comme en production : dépôts réels et composés, mais aussi ombres, herbe, gravier, bulles, poubelles publiques | à la confirmation | `detector.judge_model` |
+| **Plaque** (optionnel) | [fast-alpr](https://github.com/ankandrew/fast-alpr) : détecteur de plaque YOLOv9 et lecteur de caractères, en ONNX | après un dépôt, sur l'enregistrement HD | `hd_plate.*` |
+
+**Le juge.** Il reçoit la région suspecte élargie de moitié pour garder du contexte et répond par une
+probabilité « dépôt ». Avec `judge_tta: true`, la région est aussi présentée retournée
+horizontalement, et les deux avis sont moyennés. Il prend la décision finale :
+
+- à partir de `judge_accept` (par exemple 0,75) : **dépôt confirmé** ;
+- sous `judge_reject` (par exemple 0,05) : **écarté**, sauf si le détecteur reconnaît un objet. Ce
+  désaccord donne « à vérifier » ;
+- entre les deux, c'est le détecteur qui tranche : objet reconnu → confirmé, sinon « à vérifier ».
+  Un objet resté au contact d'un passage peut aussi être confirmé si le juge atteint `judge_link_min`.
+- **Petit objet** (sous la surface minimale, `small_area_ratio`) : le juge doit dépasser
+  `small_judge_min`, et le dépôt reste au mieux « à vérifier ».
+
+Sans juge configuré, l'étiquette du détecteur décide seule.
+
+**En pratique** :
+- les deux modèles « objet » ne sont appelés qu'une fois par candidat, au bout de `static_seconds` ;
+- seul le détecteur d'acteurs tourne en continu, d'où le choix de sa version la plus légère (*n*) ;
+- un juge plus gros (*s*) ne coûte presque rien, puisqu'il n'est appelé que rarement.
+
 ```
 RTSP ──► VideoSource ──► CameraController ──► Detector (YOLO) ─┐
                               │                                ▼
