@@ -101,9 +101,9 @@ def smtp(monkeypatch):
     return FakeSMTP.sent
 
 
-def email_notifier(root) -> Notifier:
+def email_notifier(root, **email) -> Notifier:
     cfg = NotificationsConfig.model_validate(
-        {"email": {"enabled": True, "host": "smtp.test", "sender": "dw@test", "recipients": ["a@test"]}}
+        {"email": {"enabled": True, "host": "smtp.test", "sender": "dw@test", "recipients": ["a@test"], **email}}
     )
     return Notifier(cfg, evidence_root=root, public_url="http://srv:8080")
 
@@ -118,6 +118,7 @@ def stored_deposit(root, *, before=True, timeline=True, annotated=True) -> Depos
         cv2.imwrite(str(folder / "annotee.jpg"), scene(True))
     if timeline:
         cv2.imwrite(str(folder / "frise.jpg"), np.zeros((240, 960, 3), np.uint8))
+    cv2.imwrite(str(folder / "auteur.jpg"), scene(True))
     rel = "cam1/2026-01-01/164036/"
     return Deposit(
         id=15,
@@ -132,6 +133,7 @@ def stored_deposit(root, *, before=True, timeline=True, annotated=True) -> Depos
         before_path=rel + "avant.jpg" if before else None,
         annotated_path=rel + "annotee.jpg" if annotated else None,
         timeline_path=rel + "frise.jpg" if timeline else None,
+        author_path=rel + "auteur.jpg",
         verification="nouveau · auteur probable : personne arrivée 16:40:09, au contact 16:40:24 · juge : dépôt 0.92",
     )
 
@@ -179,3 +181,18 @@ def test_render_error_does_not_block_the_email(tmp_path, smtp, monkeypatch):
     monkeypatch.setattr(mod, "render_alert_card", boom)
     assert email_notifier(tmp_path).notify(dep, "Bulles") == {"email": True}
     assert attachments(smtp[-1]) == ["annotee.jpg", "frise.jpg", "apres.jpg"]
+
+
+def test_author_image_only_when_enabled(tmp_path, smtp):
+    dep = stored_deposit(tmp_path)
+    email_notifier(tmp_path).notify(dep, "Bulles")
+    assert "auteur.jpg" not in attachments(smtp[-1])
+    email_notifier(tmp_path, attach_author=True).notify(dep, "Bulles")
+    assert attachments(smtp[-1])[-1] == "auteur.jpg"
+
+
+def test_author_enabled_but_missing(tmp_path, smtp):
+    dep = stored_deposit(tmp_path)
+    dep.author_path = None
+    assert email_notifier(tmp_path, attach_author=True).notify(dep, "Bulles") == {"email": True}
+    assert "auteur.jpg" not in attachments(smtp[-1])

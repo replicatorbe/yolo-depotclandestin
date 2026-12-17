@@ -41,6 +41,7 @@ notifications:
     password: null
     sender: null
     recipients: []
+    attach_author: false      # joindre aussi l'image de l'auteur probable (personne identifiable)
   tcp:                        # événement texte vers un VMS (ex. « generic event »)
     enabled: false
     host: null

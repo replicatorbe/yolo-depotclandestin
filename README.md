@@ -337,7 +337,10 @@ reverse proxy HTTPS devant si l'accès dépasse le réseau local.
     entouré d'un cercle s'il est petit, puis gros plans **avant / après** au même cadrage ;
   - le résumé des vérifications : auteur probable, véhicule, modèle, juge. Jamais de plaque ;
   - en pièces jointes : la synthèse, l'image annotée (scène entière, objet en rouge), la frise de gros plans
-    (−10 min, −3 min, −30 s, après) et l'image « après » brute.
+    (−10 min, −3 min, −30 s, après) et l'image « après » brute ;
+  - avec `email.attach_author: true` (désactivé par défaut), l'image de l'auteur probable au moment du
+    contact avec l'objet. On y voit une personne identifiable : à n'activer que si les destinataires sont
+    habilités à la recevoir.
 
   Si une image manque, le courriel part quand même avec ce qui existe.
 - **TCP** : chaîne texte envoyée à un VMS qui sait déclencher une alarme ou un signet sur

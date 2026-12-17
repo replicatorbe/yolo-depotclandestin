@@ -230,11 +230,10 @@ class Notifier:
             )
             msg.get_payload()[1].add_related(card, maintype="image", subtype="jpeg", cid=cid)
             msg.add_attachment(card, maintype="image", subtype="jpeg", filename="synthese.jpg")
-        for rel, name in (
-            (dep.annotated_path, "annotee.jpg"),
-            (dep.timeline_path, "frise.jpg"),
-            (dep.after_path, "apres.jpg"),
-        ):
+        files = [(dep.annotated_path, "annotee.jpg"), (dep.timeline_path, "frise.jpg"), (dep.after_path, "apres.jpg")]
+        if c.attach_author:
+            files.append((dep.author_path, "auteur.jpg"))
+        for rel, name in files:
             img = self.evidence_root / rel if rel and self.evidence_root else None
             if img is not None and img.is_file():
                 msg.add_attachment(img.read_bytes(), maintype="image", subtype="jpeg", filename=name)

@@ -173,6 +173,7 @@ class EmailConfig(BaseModel):
     password: str | None = None
     sender: str | None = None
     recipients: list[str] = []
+    attach_author: bool = False  # joindre l'image de l'auteur probable (personne identifiable)
 
 
 class TcpConfig(BaseModel):
