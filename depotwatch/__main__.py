@@ -21,7 +21,7 @@ def _setup_logging(verbose: bool) -> None:
         format="%(asctime)s %(levelname)-7s %(name)s : %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
-    for noisy in ("ultralytics", "httpx", "multipart"):
+    for noisy in ("ultralytics", "httpx", "multipart", "smbprotocol", "smbclient"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
