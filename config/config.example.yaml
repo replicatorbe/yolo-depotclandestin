@@ -119,6 +119,12 @@ cameras:
       attached_release_s: 30    # objet collé à un véhicule présent (remorque) : attendre son départ
       attached_max_s: 1800      # … au plus 30 min, puis « à vérifier »
       long_mask_s: 600          # véhicule garé 10 min, passé sur un objet déjà là (collecte) : objet déplacé, écarté
+      chroma_gain: 1.5          # couleur prise en compte (objet bleu ou vert aussi clair que le sol) ; 0 = gris seul
+      suspect_ratio: 0.5        # pixel « suspect » au-delà de cette part du seuil de différence
+      suspect_slowdown: 50      # … et fondu 50 fois plus lentement dans la référence (petit objet pâle conservé)
+      keep_area_factor: 0.5     # candidat suivi gardé tant que sa tache dépasse la moitié de la surface minimale
+      small_area_ratio: 0.0015   # petits objets (sac isolé) : retenus « à vérifier » si le juge y croit ; 0 = non
+      small_judge_min: 0.5       # avis minimal du juge pour un petit objet
       candidate_timeout_s: 30
       clear_seconds: 60
       relearn_seconds: 20       # après phares / éclairage / coupure : image stable exigée avant de reprendre

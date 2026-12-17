@@ -311,7 +311,16 @@ class CameraController:
                 else "objet déjà présent avant un long stationnement, déplacé (collecte, entretien)",
             )
             return
-        capped = masked in ("inconnu", "objet avant") or ev.attached_s is not None
+        if cand.small and (judge_p is None or judge_p < self.rules.small_judge_min):
+            self.rejections["small"] += 1  # petit objet : seulement si le juge y voit un dépôt
+            self.monitor.absorb(gray, cand.bbox)
+            log.info(
+                "caméra %s : petit candidat écarté (juge %s)",
+                self.cfg.id,
+                "absent" if judge_p is None else f"{judge_p:.2f}",
+            )
+            return
+        capped = masked in ("inconnu", "objet avant") or ev.attached_s is not None or cand.small
         if capped and status == DepositStatus.CONFIRMED:
             status = DepositStatus.TO_REVIEW  # apparition non prouvable, ou objet peut-être lié à un véhicule
         checks = [ev.verification.summary()] if ev.verification else []
@@ -321,6 +330,8 @@ class CameraController:
             )
         elif masked == "objet avant":
             checks.append("un objet était déjà là avant ce véhicule (peut-être déplacé ou complété)")
+        if cand.small:
+            checks.append("petit objet (sous la surface minimale), retenu sur l'avis du juge : à vérifier")
         if ev.attached_s is not None:
             checks.append(
                 f"au contact d'un véhicule toujours présent depuis {ev.attached_s / 60:.0f} min "

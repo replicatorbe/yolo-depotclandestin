@@ -72,5 +72,20 @@ def test_unprotected_regions_are_absorbed(zones, rules):
     mon.set_reference(mon.preprocess(bg))
     obj = mon.preprocess(with_rect(bg, (100, 220, 160, 280), 230))
     for _ in range(300):
+        mon.blend_reference(obj, 0.05, selective=False)  # réapprentissage : adopté tout de suite
+    assert mon.detect_changes(obj).blobs == []
+
+
+def test_unprotected_regions_are_absorbed_slowly(zones, rules):
+    """Spec 028 : une région nettement différente se fond lentement (pas en quelques secondes), mais finit
+    par se fondre si elle n'est jamais devenue candidate (tache d'éclairage, flaque)."""
+    mon = make(zones, rules)
+    bg = background()
+    mon.set_reference(mon.preprocess(bg))
+    obj = mon.preprocess(with_rect(bg, (100, 220, 160, 280), 230))
+    for _ in range(300):
+        mon.blend_reference(obj, 0.05)
+    assert len(mon.detect_changes(obj).blobs) == 1
+    for _ in range(3000):
         mon.blend_reference(obj, 0.05)
     assert mon.detect_changes(obj).blobs == []

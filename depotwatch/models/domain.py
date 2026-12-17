@@ -95,6 +95,7 @@ class Candidate:
     checks: int = 1
     vehicle_contact: datetime | None = None  # dernier contact avec un véhicule présent (remorque, coffre…)
     contact_since: datetime | None = None  # début du contact en cours
+    small: bool = False  # tache jamais arrivée à la surface minimale (petit objet : seulement si le juge y croit)
 
     @property
     def presence_ratio(self) -> float:

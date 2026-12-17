@@ -42,6 +42,22 @@ class RulesConfig(BaseModel):
     clear_seconds: float = Field(60, gt=0, description="absence d'un dépôt avant « enlevé »")
     min_presence_ratio: float = Field(0.7, gt=0, le=1)
     background_alpha: float = Field(0.02, gt=0, lt=1, description="vitesse d'adaptation de la référence")
+    chroma_gain: float = Field(
+        1.5, ge=0, le=5, description="poids de la couleur (chrominance) dans la différence ; 0 = gris seul"
+    )
+    suspect_ratio: float = Field(
+        0.5, gt=0, le=1, description="part du seuil de différence au-delà de laquelle un pixel est « suspect »"
+    )
+    suspect_slowdown: float = Field(
+        50, ge=1, description="pixels suspects : adaptation de la référence ralentie d'autant (1 = pas de ralenti)"
+    )
+    small_area_ratio: float = Field(
+        0, ge=0, lt=1, description="petits objets (entre cette surface et la minimale) : retenus si le juge y croit"
+    )
+    small_judge_min: float = Field(0.5, gt=0, le=1, description="petit objet : avis « dépôt » minimal du juge")
+    keep_area_factor: float = Field(
+        0.5, gt=0, le=1, description="un candidat suivi reste vu au-delà de cette part de la surface minimale"
+    )
     warmup_seconds: float = Field(5, ge=0, description="durée d'apprentissage initiale de la référence")
     relearn_seconds: float = Field(
         20, ge=0, description="après un changement global ou une coupure : image stable exigée avant de reprendre"

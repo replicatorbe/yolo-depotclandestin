@@ -1,8 +1,8 @@
 """Référence de scène et détection des régions apparues dans la zone surveillée.
 
-Travaille en niveaux de gris, à une résolution d'analyse réduite. Ne prend aucune
-décision « dépôt » : il fournit les régions changées ; la décision est dans
-`deposit_engine`.
+Travaille en niveaux de gris, complétés par la couleur (chrominance) de la même image, à une résolution
+d'analyse réduite. Ne prend aucune décision « dépôt » : il fournit les régions changées ; la décision est
+dans `deposit_engine`.
 """
 
 from __future__ import annotations
@@ -22,6 +22,11 @@ class ChangeResult:
     blobs: list[BBox] = field(default_factory=list)
     changed_ratio: float = 0.0
     global_change: bool = False
+    # régions au-dessus d'une fraction de la surface minimale (fortes comprises) : ne font que garder un
+    # candidat déjà suivi dont la tache passe un moment sous le minimum
+    weak_blobs: list[BBox] = field(default_factory=list)
+    # régions entre la petite surface (`small_area_ratio`) et la surface minimale : petits candidats possibles
+    small_blobs: list[BBox] = field(default_factory=list)
 
 
 class SceneMonitor:
@@ -37,7 +42,14 @@ class SceneMonitor:
         self.actor_mask = expanded_mask(self.watch_mask, rules.actor_margin_ratio)
         self.zone_area = max(1, int(np.count_nonzero(self.mask)))
         self.min_blob_area = max(16, int(rules.min_area_ratio * self.zone_area))
+        small = int(rules.small_area_ratio * self.zone_area)
+        self.small_blob_area = max(16, small) if 0 < small < self.min_blob_area else None
+        self.keep_blob_area = max(16, int((self.small_blob_area or self.min_blob_area) * rules.keep_area_factor))
         self.reference: np.ndarray | None = None
+        # chrominance (a, b de Lab) de la dernière image prétraitée et sa référence ; None pour une image
+        # en un seul canal ou si la couleur est désactivée
+        self.chroma: np.ndarray | None = None
+        self.chroma_ref: np.ndarray | None = None
         self._open_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
         self._close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
 
@@ -49,9 +61,20 @@ class SceneMonitor:
         return bbox.scale(1 / self.sx, 1 / self.sy)
 
     def preprocess(self, frame: np.ndarray) -> np.ndarray:
+        """Image grise lissée de l'analyse ; retient aussi sa chrominance pour la comparaison suivante."""
         img = cv2.resize(frame, self.size, interpolation=cv2.INTER_AREA)
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+        if img.ndim == 3 and self.rules.chroma_gain > 0:
+            ab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)[..., 1:].astype(np.float32)
+            self.chroma = cv2.GaussianBlur(ab, (5, 5), 0)
+        else:
+            self.chroma = None
         return cv2.GaussianBlur(gray, (5, 5), 0).astype(np.float32)
+
+    def _chroma_for(self, gray: np.ndarray) -> np.ndarray | None:
+        """Chrominance de `gray` si c'est bien la dernière image prétraitée (même taille)."""
+        c = self.chroma
+        return c if c is not None and c.shape[:2] == gray.shape[:2] else None
 
     # -- référence ------------------------------------------------------------
     @property
@@ -60,19 +83,43 @@ class SceneMonitor:
 
     def set_reference(self, gray: np.ndarray) -> None:
         self.reference = gray.copy()
+        c = self._chroma_for(gray)
+        self.chroma_ref = c.copy() if c is not None else None
 
-    def blend_reference(self, gray: np.ndarray, alpha: float, protect: list[BBox] | None = None) -> None:
-        """Mise à jour lente de la référence, sauf dans les régions protégées."""
+    def blend_reference(
+        self, gray: np.ndarray, alpha: float, protect: list[BBox] | None = None, selective: bool = True
+    ) -> None:
+        """Mise à jour lente de la référence, sauf dans les régions protégées.
+
+        `selective` : les pixels nettement différents (objet trop petit ou trop pâle pour être déjà candidat)
+        sont adaptés `suspect_slowdown` fois plus lentement, pour ne pas se fondre dans le décor avant d'avoir
+        été jugés ; un réapprentissage (selective=False) adopte au contraire toute la scène.
+        """
         if self.reference is None:
             self.set_reference(gray)
             return
-        if not protect:
-            cv2.accumulateWeighted(gray, self.reference, alpha)
-            return
-        update = np.full(gray.shape, 255, dtype=np.uint8)
-        for b in protect:
-            update[b.y1 : b.y2, b.x1 : b.x2] = 0
-        cv2.accumulateWeighted(gray, self.reference, alpha, mask=update)
+        chroma = self._chroma_for(gray)
+        if chroma is None or self.chroma_ref is None or self.chroma_ref.shape != chroma.shape:
+            self.chroma_ref = chroma.copy() if chroma is not None else None
+            chroma = None
+        normal = np.full(gray.shape, 255, dtype=np.uint8)
+        slow = None
+        if selective and self.rules.suspect_slowdown > 1:
+            limit = self.rules.suspect_ratio * self.rules.diff_threshold
+            suspect = (self._difference(gray, chroma) > limit).astype(np.uint8) * 255
+            slow = cv2.morphologyEx(suspect, cv2.MORPH_OPEN, self._open_k)
+            normal[slow > 0] = 0
+        for b in protect or []:
+            normal[b.y1 : b.y2, b.x1 : b.x2] = 0
+            if slow is not None:
+                slow[b.y1 : b.y2, b.x1 : b.x2] = 0
+        passes = [(normal, alpha)]
+        if slow is not None:
+            passes.append((slow, alpha / self.rules.suspect_slowdown))
+        for mask, a in passes:
+            cv2.accumulateWeighted(gray, self.reference, a, mask=mask)
+            if chroma is not None:
+                cv2.accumulateWeighted(chroma, self.chroma_ref, a, mask=mask)
 
     def absorb(self, gray: np.ndarray, bbox: BBox) -> None:
         """Intègre immédiatement une région à la référence (fausse alerte, objet enlevé)."""
@@ -80,12 +127,24 @@ class SceneMonitor:
             return
         b = bbox.expand(4, self.size[0], self.size[1])
         self.reference[b.y1 : b.y2, b.x1 : b.x2] = gray[b.y1 : b.y2, b.x1 : b.x2]
+        c = self._chroma_for(gray)
+        if c is not None and self.chroma_ref is not None and self.chroma_ref.shape == c.shape:
+            self.chroma_ref[b.y1 : b.y2, b.x1 : b.x2] = c[b.y1 : b.y2, b.x1 : b.x2]
+
+    def _difference(self, gray: np.ndarray, chroma: np.ndarray | None = None) -> np.ndarray:
+        """Écart à la référence : gris, ou couleur pondérée si elle ressort davantage (objet pâle et coloré)."""
+        assert self.reference is not None
+        diff = cv2.absdiff(gray, self.reference)
+        if chroma is None:
+            chroma = self._chroma_for(gray)
+        if chroma is not None and self.chroma_ref is not None and self.chroma_ref.shape == chroma.shape:
+            d = chroma - self.chroma_ref
+            diff = np.maximum(diff, self.rules.chroma_gain * np.sqrt(d[..., 0] ** 2 + d[..., 1] ** 2))
+        return diff
 
     # -- différences ----------------------------------------------------------
     def foreground(self, gray: np.ndarray, ignore: list[BBox] | None = None) -> np.ndarray:
-        assert self.reference is not None
-        diff = cv2.absdiff(gray, self.reference)
-        fg = (diff > self.rules.diff_threshold).astype(np.uint8) * 255
+        fg = (self._difference(gray) > self.rules.diff_threshold).astype(np.uint8) * 255
         fg = cv2.bitwise_and(fg, self.mask)
         for b in ignore or []:
             fg[b.y1 : b.y2, b.x1 : b.x2] = 0
@@ -104,12 +163,16 @@ class SceneMonitor:
         if ratio > self.rules.global_change_ratio:
             return ChangeResult([], ratio, True)
         n, _, stats, _ = cv2.connectedComponentsWithStats(fg, connectivity=8)
-        blobs = [
-            BBox(int(x), int(y), int(x + w), int(y + h))
-            for x, y, w, h, area in stats[1:n]
-            if area >= self.min_blob_area
-        ]
-        return ChangeResult(blobs, ratio, False)
+        blobs, weak, small = [], [], []
+        for x, y, w, h, area in stats[1:n]:
+            box = BBox(int(x), int(y), int(x + w), int(y + h))
+            if area >= self.keep_blob_area:
+                weak.append(box)
+            if area >= self.min_blob_area:
+                blobs.append(box)
+            elif self.small_blob_area is not None and area >= self.small_blob_area:
+                small.append(box)
+        return ChangeResult(blobs, ratio, False, weak_blobs=weak, small_blobs=small)
 
     @staticmethod
     def patch_difference(gray: np.ndarray, patch: np.ndarray, bbox: BBox, threshold: int) -> float:

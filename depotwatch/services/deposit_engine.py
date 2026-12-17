@@ -128,6 +128,7 @@ class DepositEngine:
         self._learn_start: datetime | None = None
         self._stable_since: datetime | None = None
         self._last_person: datetime | None = None
+        self._last_vehicle: datetime | None = None  # dernier véhicule vu dans la scène
         self._last_step: datetime | None = None
         self._missed: dict[int, float] = {}
 
@@ -154,6 +155,8 @@ class DepositEngine:
         self._track_visit(actors, ts)
         if persons:
             self._last_person = ts
+        if vehicles:
+            self._last_vehicle = ts
 
         res = StepResult(self.state, actors=actors)
 
@@ -211,12 +214,14 @@ class DepositEngine:
             return res
 
         res.blobs = change.blobs
-        self._update_candidates(change.blobs, ts, dt)
+        self._update_candidates(change.blobs, ts, dt, change.weak_blobs, change.small_blobs)
         self._note_vehicle_contacts(vehicles, ts)
         res.removed = self._check_active(gray, ts)
 
         for cand in list(self.candidates):
             if cand.age(ts) >= self.rules.static_seconds and cand.presence_ratio >= self.rules.min_presence_ratio:
+                if cand.small and self._vehicle_recent(ts):
+                    continue  # petit objet près d'un véhicule garé (ridelle, rétroviseur…) : après son départ
                 attached_s = self._attached_for(cand, ts)
                 if attached_s is not None and attached_s < self.rules.attached_max_s:
                     continue  # remorque, coffre de toit… : on attend le départ du véhicule
@@ -270,7 +275,7 @@ class DepositEngine:
             self.monitor.set_reference(gray)
             self._stable_since = ts
         else:
-            self.monitor.blend_reference(gray, 0.2)
+            self.monitor.blend_reference(gray, 0.2, selective=False)
         stable = self._stable_since is not None and (ts - self._stable_since).total_seconds() >= needed
         timeout = (ts - self._learn_start).total_seconds() >= self.rules.relearn_max_seconds
         if not (stable or (timeout and self.monitor.has_reference)):
@@ -334,9 +339,22 @@ class DepositEngine:
         before = [v for v in visits if v.start <= cand.first_seen and cand.first_seen - v.end <= max_gap]
         return before[-1] if before else None
 
-    def _update_candidates(self, blobs: list[BBox], ts: datetime, dt: float) -> None:
+    def _update_candidates(
+        self,
+        blobs: list[BBox],
+        ts: datetime,
+        dt: float,
+        weak: list[BBox] | None = None,
+        small: list[BBox] | None = None,
+    ) -> None:
+        """`blobs` créent ou entretiennent des candidats ; `small` (petite surface) créent des petits candidats ;
+        `weak` (sous la surface de création) ne font qu'entretenir un candidat existant, dont la tache peut
+        passer un moment sous le seuil."""
         matched: set[int] = set()
-        for blob in blobs:
+        small = small or []
+        kind = {id(b): "strong" for b in blobs} | {id(b): "small" for b in small}
+        known = blobs + small
+        for blob in known + [w for w in weak or [] if not any(w == b for b in known)]:
             if any(blob.iou(a.bbox) > MATCH_IOU for a in self.active.values()):
                 continue
             best, best_iou = None, 0.0
@@ -346,13 +364,20 @@ class DepositEngine:
                 score = max(iou, MATCH_IOU if contained else 0.0)
                 if score >= MATCH_IOU and score > best_iou and cand.id not in matched:
                     best, best_iou = cand, score
+            k = kind.get(id(blob), "weak")
+            if best is None and k == "weak":
+                continue  # trop petit pour créer un candidat
             if best is None:
-                cand = Candidate(self._next_id, blob, ts, ts, hits=1, checks=0)
+                cand = Candidate(self._next_id, blob, ts, ts, hits=1, checks=0, small=k == "small")
                 self._next_id += 1
                 self.candidates.append(cand)
                 matched.add(cand.id)
             else:
-                best.bbox, best.last_seen = blob, ts
+                if k == "strong" or (k == "small" and best.small):  # une tache faible ne réduit pas la région
+                    best.bbox = blob
+                if k == "strong":
+                    best.small = False  # a atteint la surface minimale : candidat normal
+                best.last_seen = ts
                 best.hits += 1
                 matched.add(best.id)
         for cand in list(self.candidates):
@@ -377,6 +402,10 @@ class DepositEngine:
             if self._attached_for(cand, ts) is None:
                 cand.contact_since = ts
             cand.vehicle_contact = ts
+
+    def _vehicle_recent(self, ts: datetime) -> bool:
+        last = self._last_vehicle
+        return last is not None and (ts - last).total_seconds() < self.rules.attached_release_s
 
     def _attached_for(self, cand: Candidate, ts: datetime) -> float | None:
         """Durée du contact en cours avec un véhicule (None : pas de contact depuis `attached_release_s`)."""

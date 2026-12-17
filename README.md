@@ -106,6 +106,12 @@ uv run depotwatch replay cam1 video.mp4 # rejoue une vidéo (réglages, essais)
 | `attached_release_s` | 30 | objet au contact d'un véhicule présent (remorque attelée, coffre de toit) : confirmé seulement après ce délai sans contact ; s'il repart avec le véhicule, rien n'est signalé |
 | `attached_max_s` | 1800 | véhicule resté plus longtemps au contact : l'objet est transmis, au plus « à vérifier » |
 | `long_mask_s` | 600 | véhicule garé au moins ce temps (durée totale de son stationnement), passé sur un objet que le juge voyait déjà avant lui (collecte des bulles) : objet déplacé, écarté ; plus court : « à vérifier » |
+| `chroma_gain` | 1.5 | poids de la couleur dans la comparaison à la référence : un objet coloré aussi clair que le sol (bleu, vert sur gravier gris) ressort ; 0 = niveaux de gris seuls |
+| `suspect_ratio` | 0.5 | part du seuil de différence au-delà de laquelle un pixel est « suspect » (objet encore trop petit ou trop pâle pour être candidat) |
+| `suspect_slowdown` | 50 | les pixels suspects se fondent dans la référence d'autant plus lentement (≈ 20 min au lieu de 25 s) : un objet peu contrasté n'est plus effacé avant d'avoir été jugé ; 1 = ancien comportement |
+| `keep_area_factor` | 0.5 | un candidat déjà suivi reste vu tant que sa tache dépasse cette part de la surface minimale (tache qui oscille autour du seuil) ; la création exige toujours la surface minimale |
+| `small_area_ratio` | 0 | petits objets (sac isolé) : une région entre cette surface et `min_area_ratio` peut devenir candidate ; elle n'est retenue que si le juge y voit un dépôt, et au plus « à vérifier » (pas d'alerte courriel) ; 0 = désactivé (bulles : 0.0015) |
+| `small_judge_min` | 0.5 | avis « dépôt » minimal du juge pour retenir un petit objet ; sans juge, jamais retenu |
 | `long_buffer_minutes` | 90 | tampon long (une image / 30 s) : image d'avant un long stationnement et image −10 min |
 | `relearn_seconds` | 20 | après un changement global ou une coupure : durée d'image stable exigée avant de reprendre |
 | `max_frame_gap_s` | 30 | coupure du flux au-delà de laquelle la référence est réapprise |
