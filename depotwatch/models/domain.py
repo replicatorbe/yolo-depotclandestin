@@ -93,6 +93,8 @@ class Candidate:
     last_seen: datetime
     hits: int = 1
     checks: int = 1
+    vehicle_contact: datetime | None = None  # dernier contact avec un véhicule présent (remorque, coffre…)
+    contact_since: datetime | None = None  # début du contact en cours
 
     @property
     def presence_ratio(self) -> float:

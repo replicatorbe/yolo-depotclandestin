@@ -50,9 +50,11 @@ def parked(img, seconds):
     return [(car(img), 4.5), (car_unseen(img), 0.5)] * int(seconds / 5)
 
 
-def run(tmp_path, segments, buffer_minutes=15):
+def run(tmp_path, segments, buffer_minutes=15, rules=None):
     cfg = make_config(tmp_path)
     cfg.cameras[0].rules.buffer_minutes = buffer_minutes
+    for k, v in (rules or {}).items():
+        setattr(cfg.cameras[0].rules, k, v)
     app = Application(cfg, detector=CarDetector(), sources={"cam1": object()})
     ctrl, ts = app.cameras["cam1"], T0
     for frame, seconds in segments:
@@ -112,6 +114,7 @@ def _ctrl_with_vehicle(tmp_path, prior_frame=None):
 def test_masking_without_prior_image_is_unknown(tmp_path):
     app, ctrl, cand = _ctrl_with_vehicle(tmp_path)
     ctrl.buffer._items.clear()  # rien avant l'arrivée du véhicule (garé dès le démarrage)
+    ctrl.long_buffer._items.clear()
     assert ctrl._masked_by_vehicle(cand, with_rect(background(), OBJ, 230)) == "inconnu"
     app.repo.close()
 
@@ -132,7 +135,7 @@ def test_masking_object_absent_before_vehicle_is_a_real_appearance(tmp_path):
 def test_unknown_masking_caps_status_and_is_mentioned(tmp_path, monkeypatch):
     from depotwatch.controllers.camera_controller import CameraController
 
-    monkeypatch.setattr(CameraController, "_masked_by_vehicle", lambda self, cand, image: "inconnu")
+    monkeypatch.setattr(CameraController, "_masked_by_vehicle", lambda self, cand, image, visit=None: "inconnu")
     bg = background()
     app, deps = run(tmp_path, [(bg, 30), (with_rect(bg, NEW, 230), 60)])
     assert [d.status for d in deps] == [DepositStatus.TO_REVIEW]
@@ -143,7 +146,7 @@ def test_unknown_masking_caps_status_and_is_mentioned(tmp_path, monkeypatch):
 def test_already_there_rejects_candidate(tmp_path, monkeypatch):
     from depotwatch.controllers.camera_controller import CameraController
 
-    monkeypatch.setattr(CameraController, "_masked_by_vehicle", lambda self, cand, image: "déjà là")
+    monkeypatch.setattr(CameraController, "_masked_by_vehicle", lambda self, cand, image, visit=None: "déjà là")
     bg = background()
     app, deps = run(tmp_path, [(bg, 30), (with_rect(bg, NEW, 230), 60)])
     assert deps == [] and app.cameras["cam1"].rejections["masked"] == 1

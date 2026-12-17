@@ -71,6 +71,7 @@ class ConfirmedEvent:
     area_ratio: float
     ts: datetime
     verification: Verification | None = None
+    attached_s: float | None = None  # transmis malgré un véhicule toujours au contact (garé durablement)
 
 
 @dataclass(slots=True)
@@ -211,10 +212,14 @@ class DepositEngine:
 
         res.blobs = change.blobs
         self._update_candidates(change.blobs, ts, dt)
+        self._note_vehicle_contacts(vehicles, ts)
         res.removed = self._check_active(gray, ts)
 
         for cand in list(self.candidates):
             if cand.age(ts) >= self.rules.static_seconds and cand.presence_ratio >= self.rules.min_presence_ratio:
+                attached_s = self._attached_for(cand, ts)
+                if attached_s is not None and attached_s < self.rules.attached_max_s:
+                    continue  # remorque, coffre de toit… : on attend le départ du véhicule
                 self.candidates.remove(cand)
                 self._missed.pop(cand.id, None)
                 self._probe_due.pop(cand.id, None)
@@ -224,7 +229,9 @@ class DepositEngine:
                     res.rejected.append(RejectedEvent(cand, check, ts))
                     continue
                 res.confirmed.append(
-                    ConfirmedEvent(cand, self._visit_for(cand), cand.bbox.area / self.monitor.zone_area, ts, check)
+                    ConfirmedEvent(
+                        cand, self._visit_for(cand), cand.bbox.area / self.monitor.zone_area, ts, check, attached_s
+                    )
                 )
 
         protect = [c.bbox.expand(6, w, h) for c in self.candidates] + active_boxes + vehicle_boxes
@@ -357,6 +364,27 @@ class DepositEngine:
                 if self._missed[cand.id] > self.rules.candidate_timeout_s:
                     self.candidates.remove(cand)
                     self._missed.pop(cand.id, None)
+
+    def _note_vehicle_contacts(self, vehicles: list[Detection], ts: datetime) -> None:
+        """Candidats touchant un véhicule présent : une remorque attelée, un porte-vélos, une portière ouverte
+        ne sont pas reconnus comme partie du véhicule ; ils repartent avec lui."""
+        w, h = self.monitor.size
+        for cand in self.candidates:
+            m = max(8, max(cand.bbox.width, cand.bbox.height) // 4)
+            zone = cand.bbox.expand(m, w, h)
+            if not any(v.bbox.intersection(zone) > 0 for v in vehicles):
+                continue
+            if self._attached_for(cand, ts) is None:
+                cand.contact_since = ts
+            cand.vehicle_contact = ts
+
+    def _attached_for(self, cand: Candidate, ts: datetime) -> float | None:
+        """Durée du contact en cours avec un véhicule (None : pas de contact depuis `attached_release_s`)."""
+        if cand.vehicle_contact is None or cand.contact_since is None:
+            return None
+        if (ts - cand.vehicle_contact).total_seconds() >= self.rules.attached_release_s:
+            return None
+        return (ts - cand.contact_since).total_seconds()
 
     def _check_active(self, gray: np.ndarray, ts: datetime) -> list[int]:
         removed = []

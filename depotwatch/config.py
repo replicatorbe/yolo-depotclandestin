@@ -58,6 +58,18 @@ class RulesConfig(BaseModel):
     warmup_ignore_actors: bool = Field(False, description="apprendre la référence même si une personne est visible")
     actor_margin_ratio: float = Field(0.15, ge=0, le=1, description="élargissement de la zone pour les acteurs")
     buffer_minutes: float = Field(15, gt=0, le=120)
+    long_buffer_minutes: float = Field(
+        90, ge=0, le=240, description="tampon long (1 image / 30 s) : image d'avant un long stationnement, −10 min"
+    )
+    attached_release_s: float = Field(
+        30, ge=0, description="objet au contact d'un véhicule : confirmé seulement après ce délai sans contact"
+    )
+    attached_max_s: float = Field(
+        1800, gt=0, description="contact au-delà : transmis quand même, au plus « à vérifier » (véhicule garé)"
+    )
+    long_mask_s: float = Field(
+        600, ge=0, description="véhicule garé au moins ce temps sur la zone d'un objet déjà là : déplacé, écarté"
+    )
     buffer_fps: float = Field(1, gt=0, le=5)
     analysis_width: int = Field(960, ge=320, le=3840)
 
@@ -184,6 +196,9 @@ class VerificationConfig(BaseModel):
     )
     stability_probe_s: float = Field(30, gt=0, description="image témoin du candidat prise après ce délai")
     stability_similarity: float = Field(0.7, gt=0, le=1, description="en deçà : contenu instable (reflet, feuillage)")
+    prior_object_min: float = Field(
+        0.5, gt=0, le=1, description="juge sur l'image d'avant le véhicule : au-delà, un objet était déjà là"
+    )
     unrecognized: Literal["review", "alert", "ignore"] = Field(
         "review", description="objet non reconnu par le modèle : à vérifier, alerte ou ignoré"
     )

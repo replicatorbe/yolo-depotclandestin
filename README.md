@@ -103,10 +103,15 @@ uv run depotwatch replay cam1 video.mp4 # rejoue une vidéo (réglages, essais)
 | `calm_seconds` | 8 | délai sans personne avant d'analyser la scène |
 | `parked_vehicle_s` | 300 | un véhicule arrivé avec une personne garde la scène « occupée » tant qu'il reste (la personne qui décharge est souvent masquée) |
 | `clear_seconds` | 60 | absence de l'objet avant de le déclarer « enlevé » |
+| `attached_release_s` | 30 | objet au contact d'un véhicule présent (remorque attelée, coffre de toit) : confirmé seulement après ce délai sans contact ; s'il repart avec le véhicule, rien n'est signalé |
+| `attached_max_s` | 1800 | véhicule resté plus longtemps au contact : l'objet est transmis, au plus « à vérifier » |
+| `long_mask_s` | 600 | véhicule garé au moins ce temps (durée totale de son stationnement), passé sur un objet que le juge voyait déjà avant lui (collecte des bulles) : objet déplacé, écarté ; plus court : « à vérifier » |
+| `long_buffer_minutes` | 90 | tampon long (une image / 30 s) : image d'avant un long stationnement et image −10 min |
 | `relearn_seconds` | 20 | après un changement global ou une coupure : durée d'image stable exigée avant de reprendre |
 | `max_frame_gap_s` | 30 | coupure du flux au-delà de laquelle la référence est réapprise |
 
 Vérification (`verification`) : `match_similarity` (0,75), `ghost_ratio` (1,5), `history_minutes` (30),
+`prior_object_min` (0,5 : juge sur l'image d'avant un véhicule qui masquait la zone),
 `unrecognized` (`review` | `alert` | `ignore`). Chaque dépôt garde le résumé de sa vérification dans sa fiche.
 
 ## Plusieurs sites : catalogue et prospection

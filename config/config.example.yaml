@@ -56,6 +56,7 @@ verification:                 # contrôles avant de confirmer un dépôt
   shadow_texture_similarity: 0.8  # texture du sol conservée, seule la luminosité change : ombre ou reflet
   stability_probe_s: 30       # image témoin du candidat, comparée ensuite toutes les 3 s
   stability_similarity: 0.7   # contenu qui change souvent (feuillage, reflet, flaque) : écarté
+  prior_object_min: 0.5       # juge sur l'image d'avant un véhicule qui masquait la zone : objet déjà là
   unrecognized: review        # objet non reconnu par le modèle : review (à vérifier) | alert | ignore
 
 plates:                       # caméra de lecture de plaques (CAMMRA LPR sur Axis) — DÉSACTIVÉ par défaut
@@ -115,6 +116,9 @@ cameras:
       calm_seconds: 8
       visit_gap_s: 15
       parked_vehicle_s: 300     # véhicule venu avec quelqu'un : pas de décision tant qu'il reste
+      attached_release_s: 30    # objet collé à un véhicule présent (remorque) : attendre son départ
+      attached_max_s: 1800      # … au plus 30 min, puis « à vérifier »
+      long_mask_s: 600          # véhicule garé 10 min, passé sur un objet déjà là (collecte) : objet déplacé, écarté
       candidate_timeout_s: 30
       clear_seconds: 60
       relearn_seconds: 20       # après phares / éclairage / coupure : image stable exigée avant de reprendre
@@ -123,3 +127,4 @@ cameras:
       degraded_seconds: 120     # image voilée / éblouie / noire depuis ce délai : détection suspendue
       before_offsets_s: [600, 180, 30]   # images d'avant l'apparition (frise de la fiche) ; « Avant » = −3 min
       buffer_minutes: 15
+      long_buffer_minutes: 90   # une image / 30 s : avant un long stationnement, image −10 min

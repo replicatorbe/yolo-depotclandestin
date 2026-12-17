@@ -34,6 +34,7 @@ log = logging.getLogger(__name__)
 
 LIVE_MAX_WIDTH = 1280
 LIVE_VIEW_TTL_S = 10.0  # après une demande, l'image en direct est tenue à jour pendant ce délai
+LONG_BUFFER_PERIOD_S = 30.0  # tampon long : une image toutes les 30 s
 
 
 def _offset_label(seconds: float) -> str:
@@ -125,6 +126,12 @@ class CameraController:
         self.notifier = notifier
         self.rules = cfg.rules
         self.buffer = FrameBuffer(self.rules.buffer_minutes, self.rules.buffer_fps)
+        # image d'avant un long stationnement (collecte) et image −10 min, au-delà du tampon de preuves
+        self.long_buffer = (
+            FrameBuffer(self.rules.long_buffer_minutes, 1 / LONG_BUFFER_PERIOD_S)
+            if self.rules.long_buffer_minutes > 0
+            else None
+        )
         self.monitor: SceneMonitor | None = None
         self.engine: DepositEngine | None = None
         self.state = SceneState.OFFLINE
@@ -213,6 +220,8 @@ class CameraController:
         assert self.monitor and self.engine
         self.last_frame_at = ts
         self.buffer.push(image, ts)
+        if self.long_buffer is not None:
+            self.long_buffer.push(image, ts)
         self._apply_commands()
 
         detections = self.detector.detect(image)
@@ -290,18 +299,32 @@ class CameraController:
         )
         appeared = visit.end if visit and visit.end <= cand.first_seen else cand.first_seen
         befores, notes = self._befores(appeared)
-        masked = self._masked_by_vehicle(cand, image)
-        if masked == "déjà là":
-            self.rejections["masked"] += 1
+        masked = self._masked_by_vehicle(cand, image, visit)
+        if masked in ("déjà là", "déplacé"):
+            self.rejections["masked" if masked == "déjà là" else "moved"] += 1
             self.monitor.absorb(gray, cand.bbox)
-            log.info("caméra %s : candidat écarté (déjà là avant le véhicule qui le cachait)", self.cfg.id)
+            log.info(
+                "caméra %s : candidat écarté (%s)",
+                self.cfg.id,
+                "déjà là avant le véhicule qui le cachait"
+                if masked == "déjà là"
+                else "objet déjà présent avant un long stationnement, déplacé (collecte, entretien)",
+            )
             return
-        if masked == "inconnu" and status == DepositStatus.CONFIRMED:
-            status = DepositStatus.TO_REVIEW  # apparition non prouvable : un véhicule cachait la zone
+        capped = masked in ("inconnu", "objet avant") or ev.attached_s is not None
+        if capped and status == DepositStatus.CONFIRMED:
+            status = DepositStatus.TO_REVIEW  # apparition non prouvable, ou objet peut-être lié à un véhicule
         checks = [ev.verification.summary()] if ev.verification else []
         if masked == "inconnu":
             checks.append(
                 "objet peut-être masqué par un véhicule avant son apparition (pas d'image d'avant ce véhicule)"
+            )
+        elif masked == "objet avant":
+            checks.append("un objet était déjà là avant ce véhicule (peut-être déplacé ou complété)")
+        if ev.attached_s is not None:
+            checks.append(
+                f"au contact d'un véhicule toujours présent depuis {ev.attached_s / 60:.0f} min "
+                "(remorque, véhicule garé ?)"
             )
         checks += notes
         checks.append(f"auteur probable : {author.summary()}" if author else "aucun passage au contact de l'objet")
@@ -378,25 +401,45 @@ class CameraController:
         if self.notifier and status == DepositStatus.CONFIRMED:
             self.notifier.notify_async(dep, self.cfg.name)
 
+    def _shot_before(self, ts: datetime, tolerance_s: float | None = None) -> tuple[datetime, bytes] | None:
+        """Image à `ts` ou juste avant : tampon de preuves, sinon tampon long (une image / 30 s).
+
+        Avec `tolerance_s`, l'image doit dater d'au plus ce délai avant `ts` (élargi pour le tampon long)."""
+        shot = self.buffer.at_or_before(ts)
+        tol = tolerance_s
+        if (shot is None or (tol is not None and (ts - shot[0]).total_seconds() > tol)) and self.long_buffer:
+            shot = self.long_buffer.at_or_before(ts)
+            tol = None if tolerance_s is None else max(tolerance_s, LONG_BUFFER_PERIOD_S + 5)
+        if shot is not None and tol is not None and (ts - shot[0]).total_seconds() > tol:
+            return None
+        return shot
+
     def _befores(self, appeared: datetime) -> tuple[dict[float, tuple], list[str]]:
-        """Images du tampon aux échéances d'avant (s avant l'apparition) et mentions des indisponibles."""
-        out, missing = {}, []
+        """Images aux échéances d'avant (s avant l'apparition) et mentions des indisponibles."""
+        out, missing, too_early = {}, [], False
         for off in self.rules.before_offsets_s:
             t = appeared - timedelta(seconds=off)
-            shot = self.buffer.at_or_before(t)
-            if shot is not None and (t - shot[0]).total_seconds() <= max(5.0, 2.0 / self.rules.buffer_fps):
+            shot = self._shot_before(t, max(5.0, 2.0 / self.rules.buffer_fps))
+            if shot is not None:
                 out[float(off)] = shot
             else:
                 missing.append(_offset_label(off))
+                too_early |= self._started_at is not None and t < self._started_at
         notes = []
         if missing:
-            since = f" (analyse démarrée à {self._started_at:%H:%M})" if self._started_at else ""
+            since = f" (analyse démarrée à {self._started_at:%H:%M})" if too_early and self._started_at else ""
             notes.append(f"avant : {', '.join(m + ' indisponible' for m in missing)}{since}")
         return out, notes
 
-    def _masked_by_vehicle(self, cand, image: np.ndarray) -> str | None:
-        """Un véhicule a-t-il couvert la zone avant l'apparition ? « déjà là » (objet visible avant ce véhicule),
-        « inconnu » (aucune image d'avant ce véhicule) ou None (pas de masquage, ou objet absent avant)."""
+    def _masked_by_vehicle(self, cand, image: np.ndarray, visit=None) -> str | None:
+        """Un véhicule a-t-il couvert la zone avant l'apparition ?
+
+        - « déjà là » : même contenu au même endroit sur l'image d'avant ce véhicule ;
+        - « déplacé » : le juge voyait déjà un objet à cet endroit avant le véhicule, resté longtemps sur la zone
+          (collecte des bulles : objets poussés, bulles reposées ailleurs) ;
+        - « objet avant » : idem, mais stationnement court (un ajout sur un tas existant reste possible) ;
+        - « inconnu » : aucune image d'avant ce véhicule ;
+        - None : pas de masquage, ou rien à cet endroit avant le véhicule."""
         assert self.monitor is not None
         region = cand.bbox.expand(4, *self.monitor.size)
         vehicles = [
@@ -409,7 +452,12 @@ class CameraController:
         if not vehicles:
             return None
         arrival = min(t.first for t in vehicles)
-        shot = self.buffer.at_or_before(arrival - timedelta(seconds=5))
+        if visit is not None and visit.start < arrival:  # pistes fragmentées : le passage a commencé avant
+            arrival = visit.start
+        # durée de stationnement du véhicule, pas seulement sur l'objet : le camion de collecte se déplace le long
+        # des bulles et ne couvre chaque endroit qu'une partie du temps (17 min garé, 9 min sur les sacs le 17/12)
+        stay_s = max((min(t.last, cand.first_seen) - t.first).total_seconds() for t in vehicles)
+        shot = self._shot_before(arrival - timedelta(seconds=5))
         if shot is None:
             return "inconnu"
         prior = cv2.imdecode(np.frombuffer(shot[1], np.uint8), cv2.IMREAD_COLOR)
@@ -422,7 +470,14 @@ class CameraController:
             cv2.cvtColor(prior, cv2.COLOR_BGR2GRAY).astype(np.float32),
             box,
         )
-        return "déjà là" if sim >= self.verification.match_similarity else None
+        if sim >= self.verification.match_similarity:
+            return "déjà là"
+        if self.judge is None or getattr(self.judge, "mode", "single") == "pair":
+            return None  # sans juge « région seule », on ne devine pas qu'un objet était là
+        p = self.judge.prob(prior, box)
+        if p is None or p < self.verification.prior_object_min:
+            return None
+        return "déplacé" if stay_s >= self.rules.long_mask_s else "objet avant"
 
     def _save_timeline(self, folder, befores: dict, image: np.ndarray, box_f: BBox, appeared: datetime) -> str | None:
         """Frise de gros plans de la zone : −10 min, −3 min, −30 s… puis après, légendés."""
