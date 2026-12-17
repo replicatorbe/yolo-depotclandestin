@@ -43,6 +43,35 @@ Un dépôt n'est pas reconnu par sa forme (les objets sont trop variés) mais pa
    « pneu »…).
 8. **Suivi** : quand l'objet disparaît, l'alerte passe automatiquement à « enlevé ».
 
+### L'image de référence
+
+- **Adaptation continue** : à chaque image analysée, la référence absorbe une petite part de l'image
+  actuelle (`background_alpha`, 2 % deux fois par seconde : elle suit soleil, nuages et pluie en ≈ 25 s).
+- **Zones suspectes ralenties** : là où l'image diffère nettement de la référence, ce mélange est
+  `suspect_slowdown` fois plus lent (≈ 20 min). Un objet pâle ou peu contrasté reste visible assez
+  longtemps pour être jugé.
+- **Zones protégées** : les candidats en observation, les dépôts connus et les véhicules présents ne
+  sont jamais fondus dans la référence.
+- **Réapprentissage complet** : au démarrage, après une coupure du flux et lors d'un changement
+  d'éclairage global. Ce qui est au sol à ce moment-là fait partie de la scène et ne déclenche pas
+  d'alerte.
+
+**Quand un objet est enlevé** (collecte, service propreté) :
+
+- **Dépôt connu du système** : absent pendant `clear_seconds` (60 s), il passe à « enlevé » et son
+  emplacement vide est intégré à la référence.
+- **Objet déjà présent dans la référence** (là avant le démarrage, jamais signalé) : son départ laisse
+  un « trou », c'est-à-dire une différence immobile, qui devient un candidat comme un autre. À
+  l'échéance, ce candidat est écarté par la vérification :
+  - le sol vide ressemble à un instantané d'avant ;
+  - les contours sont dans la référence et non dans l'image : « fantôme » ;
+  - pour un petit candidat, le juge n'y voit pas de dépôt.
+
+  La référence est alors recalée sur le sol vide, sans alerte.
+- **Limite** : un objet lisse (sac uni) enlevé d'un sol très texturé peut passer le contrôle des
+  contours. La décision revient alors au juge, et un score intermédiaire donne une fiche « à
+  vérifier » montrant le sol vide, à marquer *Fausse alerte* (cela l'intègre à la référence).
+
 ```
 RTSP ──► VideoSource ──► CameraController ──► Detector (YOLO) ─┐
                               │                                ▼
