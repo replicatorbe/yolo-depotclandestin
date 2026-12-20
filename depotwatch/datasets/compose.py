@@ -20,6 +20,7 @@ import numpy as np
 import yaml
 
 from depotwatch.dataset_export import DATASET_CLASSES
+from depotwatch.services.images import decode_jpeg
 
 
 @dataclass(slots=True)
@@ -92,7 +93,8 @@ def render_camera(img: np.ndarray, cfg: ComposeConfig, rng: np.random.Generator)
         out = cv2.resize(cv2.resize(out, (int(w * f), int(h * f))), (w, h))
     q = int(rng.integers(cfg.jpeg_min, cfg.jpeg_max + 1))
     ok, buf = cv2.imencode(".jpg", np.clip(out, 0, 255).astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, q])
-    return cv2.imdecode(buf, cv2.IMREAD_COLOR) if ok else np.clip(out, 0, 255).astype(np.uint8)
+    img = decode_jpeg(buf) if ok else None
+    return img if img is not None else np.clip(out, 0, 255).astype(np.uint8)
 
 
 def compose_one(

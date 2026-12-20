@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import html
 import logging
-import smtplib
 import socket
 import threading
 from collections.abc import Callable
@@ -20,6 +19,8 @@ import numpy as np
 from depotwatch.config import NotificationsConfig
 from depotwatch.models.domain import Deposit
 from depotwatch.services.detector import label_fr
+from depotwatch.services.images import read_jpeg
+from depotwatch.services.mailer import send_mail
 from depotwatch.views.renderer import render_alert_card
 
 log = logging.getLogger(__name__)
@@ -175,12 +176,7 @@ class Notifier:
         msg = EmailMessage()
         msg["Subject"], msg["From"], msg["To"] = subject, c.sender, ", ".join(c.recipients)
         msg.set_content(payload["text"] + "\n\nMessage automatique DepotWatch.")
-        with smtplib.SMTP(c.host, c.port, timeout=20) as smtp:
-            if c.starttls:
-                smtp.starttls()
-            if c.username and c.password:
-                smtp.login(c.username, c.password)
-            smtp.send_message(msg)
+        send_mail(c, msg)
 
     def _webhook(self, payload: dict) -> None:
         url = self.cfg.webhook.url
@@ -237,12 +233,7 @@ class Notifier:
             img = self.evidence_root / rel if rel and self.evidence_root else None
             if img is not None and img.is_file():
                 msg.add_attachment(img.read_bytes(), maintype="image", subtype="jpeg", filename=name)
-        with smtplib.SMTP(c.host, c.port, timeout=20) as smtp:
-            if c.starttls:
-                smtp.starttls()
-            if c.username and c.password:
-                smtp.login(c.username, c.password)
-            smtp.send_message(msg)
+        send_mail(c, msg)
 
     def _alert_card(self, dep: Deposit, camera_name: str) -> bytes | None:
         """Image de synthèse (JPEG) ; None si l'image après manque ou si le rendu échoue (courriel simple)."""
@@ -267,10 +258,7 @@ class Notifier:
     def _read(self, rel: str | None) -> np.ndarray | None:
         if not rel or self.evidence_root is None:
             return None
-        path = self.evidence_root / rel
-        if not path.is_file():
-            return None
-        return cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+        return read_jpeg(self.evidence_root / rel)
 
     def _tcp(self, dep: Deposit) -> None:
         c = self.cfg.tcp

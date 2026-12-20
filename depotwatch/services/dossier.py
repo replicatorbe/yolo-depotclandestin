@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import io
 import logging
-import smtplib
 import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -21,6 +20,7 @@ from xml.sax.saxutils import escape
 
 from depotwatch.models.domain import DepositStatus
 from depotwatch.services.detector import label_fr
+from depotwatch.services.mailer import send_mail
 
 log = logging.getLogger(__name__)
 
@@ -261,12 +261,7 @@ def send(dossier: Dossier, dep, cfg, mail, repo, user: str) -> bool:
                            filename=dossier.filename.replace(".pdf", ".zip"))  # fmt: skip
     now = datetime.now().astimezone()
     try:
-        with smtplib.SMTP(mail.host, mail.port, timeout=20) as smtp:
-            if mail.starttls:
-                smtp.starttls()
-            if mail.username and mail.password:
-                smtp.login(mail.username, mail.password)
-            smtp.send_message(msg)
+        send_mail(mail, msg)
     except Exception as exc:  # noqa: BLE001 — consigné, l'agent réessaie
         repo.add_export(dep.id, KIND, "send", user, to, dossier.sha256, False, type(exc).__name__, now)
         log.warning("constat %d : envoi échoué (%s)", dep.id, type(exc).__name__)

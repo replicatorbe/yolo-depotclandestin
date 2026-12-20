@@ -50,6 +50,10 @@ class SceneMonitor:
         # en un seul canal ou si la couleur est désactivée
         self.chroma: np.ndarray | None = None
         self.chroma_ref: np.ndarray | None = None
+        # différence à la référence de la dernière image (calculée une fois, servie à la détection puis à la
+        # mise à jour de la référence) ; invalidée à chaque modification de la référence (_ref_version)
+        self._ref_version = 0
+        self._diff_cache: tuple[np.ndarray, int, np.ndarray] | None = None
         self._open_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
         self._close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
 
@@ -81,10 +85,15 @@ class SceneMonitor:
     def has_reference(self) -> bool:
         return self.reference is not None
 
+    def _reference_changed(self) -> None:
+        self._ref_version += 1
+        self._diff_cache = None
+
     def set_reference(self, gray: np.ndarray) -> None:
         self.reference = gray.copy()
         c = self._chroma_for(gray)
         self.chroma_ref = c.copy() if c is not None else None
+        self._reference_changed()
 
     def blend_reference(
         self, gray: np.ndarray, alpha: float, protect: list[BBox] | None = None, selective: bool = True
@@ -100,7 +109,9 @@ class SceneMonitor:
             return
         chroma = self._chroma_for(gray)
         if chroma is None or self.chroma_ref is None or self.chroma_ref.shape != chroma.shape:
-            self.chroma_ref = chroma.copy() if chroma is not None else None
+            if chroma is not None or self.chroma_ref is not None:  # image noir et blanc suivie : rien ne change
+                self.chroma_ref = chroma.copy() if chroma is not None else None
+                self._reference_changed()
             chroma = None
         normal = np.full(gray.shape, 255, dtype=np.uint8)
         slow = None
@@ -120,6 +131,7 @@ class SceneMonitor:
             cv2.accumulateWeighted(gray, self.reference, a, mask=mask)
             if chroma is not None:
                 cv2.accumulateWeighted(chroma, self.chroma_ref, a, mask=mask)
+        self._reference_changed()
 
     def absorb(self, gray: np.ndarray, bbox: BBox) -> None:
         """Intègre immédiatement une région à la référence (fausse alerte, objet enlevé)."""
@@ -130,8 +142,21 @@ class SceneMonitor:
         c = self._chroma_for(gray)
         if c is not None and self.chroma_ref is not None and self.chroma_ref.shape == c.shape:
             self.chroma_ref[b.y1 : b.y2, b.x1 : b.x2] = c[b.y1 : b.y2, b.x1 : b.x2]
+        self._reference_changed()
 
     def _difference(self, gray: np.ndarray, chroma: np.ndarray | None = None) -> np.ndarray:
+        """Écart à la référence, mémorisé pour l'image en cours tant que la référence ne change pas.
+
+        Ne pas modifier le tableau rendu (il est partagé). Toute modification de la référence passe par
+        set_reference / blend_reference / absorb, qui invalident la mémoire."""
+        cache = self._diff_cache
+        if cache is not None and cache[0] is gray and cache[1] == self._ref_version:
+            return cache[2]
+        diff = self._compute_difference(gray, chroma)
+        self._diff_cache = (gray, self._ref_version, diff)
+        return diff
+
+    def _compute_difference(self, gray: np.ndarray, chroma: np.ndarray | None) -> np.ndarray:
         """Écart à la référence : gris, ou couleur pondérée si elle ressort davantage (objet pâle et coloré)."""
         assert self.reference is not None
         diff = cv2.absdiff(gray, self.reference)

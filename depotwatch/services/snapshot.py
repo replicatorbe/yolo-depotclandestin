@@ -10,9 +10,10 @@ import logging
 import re
 from urllib.parse import urlsplit, urlunsplit
 
-import cv2
 import httpx
 import numpy as np
+
+from depotwatch.services.images import decode_jpeg
 
 log = logging.getLogger(__name__)
 
@@ -51,7 +52,7 @@ def fetch_snapshot(url: str, timeout: float = 2.0) -> np.ndarray | None:
                 content = _get_capped(client, url_clean, httpx.BasicAuth(*auth))
         if content is None:
             raise ValueError("réponse refusée ou trop volumineuse")
-        img = cv2.imdecode(np.frombuffer(content, np.uint8), cv2.IMREAD_COLOR)
+        img = decode_jpeg(content)
         if img is None:
             raise ValueError("réponse non décodable")
         return img

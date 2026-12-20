@@ -127,7 +127,7 @@ class FakeSMTP:
 
 def test_send_one_mail_to_all_recipients_and_records_it(setup, monkeypatch):
     repo, store, dep, cfg = setup
-    import depotwatch.services.dossier as mod
+    import depotwatch.services.mailer as mod
 
     monkeypatch.setattr(mod.smtplib, "SMTP", FakeSMTP)
     mail = NotificationsConfig().email.model_copy(update={"host": "smtp.example.org", "sender": "dw@example.org"})

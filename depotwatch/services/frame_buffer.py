@@ -10,6 +10,8 @@ from datetime import datetime, timedelta
 import cv2
 import numpy as np
 
+from depotwatch.services.images import decode_jpeg
+
 
 class FrameBuffer:
     def __init__(self, minutes: float, fps: float, jpeg_quality: int = 72, max_width: int = 1280):
@@ -54,5 +56,5 @@ class FrameBuffer:
         return items[i - 1] if i else None
 
     @staticmethod
-    def decode(data: bytes) -> np.ndarray:
-        return cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+    def decode(data: bytes) -> np.ndarray | None:
+        return decode_jpeg(data)

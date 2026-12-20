@@ -20,6 +20,7 @@ from depotwatch.services.deposit_engine import SCENE_STATE_LABELS, DepositEngine
 from depotwatch.services.detector import Detector, classify_label, label_fr
 from depotwatch.services.evidence import EvidenceStore
 from depotwatch.services.frame_buffer import FrameBuffer
+from depotwatch.services.images import decode_jpeg
 from depotwatch.services.notifier import Notifier
 from depotwatch.services.plates import copy_to_deposit
 from depotwatch.services.scene_monitor import SceneMonitor
@@ -270,7 +271,7 @@ class CameraController:
         box_f = self.monitor.to_frame(cand.bbox)
         before_ts = (visit.start if visit else cand.first_seen) - timedelta(seconds=3 + self.rules.calm_seconds)
         before = self.buffer.at_or_before(before_ts)
-        before_img = cv2.imdecode(np.frombuffer(before[1], np.uint8), cv2.IMREAD_COLOR) if before else None
+        before_img = decode_jpeg(before[1]) if before else None
 
         # photo HD (bonus, jamais bloquante) : l'étiquette du détecteur y est plus sûre
         hd = fetch_snapshot(self.cfg.snapshot_url) if self.cfg.snapshot_url else None
@@ -471,7 +472,7 @@ class CameraController:
         shot = self._shot_before(arrival - timedelta(seconds=5))
         if shot is None:
             return "inconnu"
-        prior = cv2.imdecode(np.frombuffer(shot[1], np.uint8), cv2.IMREAD_COLOR)
+        prior = decode_jpeg(shot[1])
         if prior is None:
             return "inconnu"
         now = cv2.resize(image, (prior.shape[1], prior.shape[0]), interpolation=cv2.INTER_AREA)
@@ -495,7 +496,7 @@ class CameraController:
         tiles = []
         for off in sorted(befores, reverse=True):
             ts, data = befores[off]
-            img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+            img = decode_jpeg(data)
             if img is not None:
                 tiles.append((img, f"{_offset_label(off)}  {ts:%H:%M:%S}"))
         tiles.append((image, f"après  {appeared:%H:%M:%S}"))
@@ -601,7 +602,7 @@ class CameraController:
         if track.best_ts is None or track.best_box is None or self.monitor is None:
             return None
         shot = self.buffer.at_or_before(track.best_ts)
-        img = cv2.imdecode(np.frombuffer(shot[1], np.uint8), cv2.IMREAD_COLOR) if shot else None
+        img = decode_jpeg(shot[1]) if shot else None
         if img is None:
             return None
         b = box_in_image(self.monitor.to_frame(track.best_box), self.monitor.frame_size, img)
@@ -614,7 +615,7 @@ class CameraController:
         shot = self.buffer.at_or_before(author.contact_ts)  # au moment du contact avec l'objet
         if shot is None:
             return None
-        img = cv2.imdecode(np.frombuffer(shot[1], np.uint8), cv2.IMREAD_COLOR)
+        img = decode_jpeg(shot[1])
         if img is None:
             return None
         b = box_in_image(self.monitor.to_frame(author.contact_box), self.monitor.frame_size, img)

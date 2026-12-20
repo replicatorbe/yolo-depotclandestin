@@ -23,6 +23,7 @@ import cv2
 import numpy as np
 
 from depotwatch.datasets.timelapse import load_frames
+from depotwatch.services.images import decode_jpeg
 
 log = logging.getLogger(__name__)
 EPOCH = datetime(1601, 1, 1, tzinfo=UTC)
@@ -219,7 +220,7 @@ def first_frame(h264: bytes) -> np.ndarray | None:
     )
     if not r.stdout:
         return None
-    return cv2.imdecode(np.frombuffer(r.stdout, np.uint8), cv2.IMREAD_COLOR)
+    return decode_jpeg(r.stdout)
 
 
 def decode_all(stream: bytes) -> list[np.ndarray]:
@@ -238,7 +239,7 @@ def decode_all(stream: bytes) -> list[np.ndarray]:
         b = data.find(b"\xff\xd9", a + 2) if a >= 0 else -1
         if a < 0 or b < 0:
             break
-        img = cv2.imdecode(np.frombuffer(data[a : b + 2], np.uint8), cv2.IMREAD_COLOR)
+        img = decode_jpeg(data[a : b + 2])
         if img is not None:
             out.append(img)
         i = b + 2

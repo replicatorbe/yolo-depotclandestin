@@ -293,7 +293,7 @@ def test_hd_plate_section_shows_pattern_logs_access_and_takes_feedback(tmp_path)
 
 
 def test_constat_download_and_send_from_the_deposit_page(tmp_path, monkeypatch):
-    import depotwatch.services.dossier as mod
+    import depotwatch.services.mailer as mod
 
     sent = []
 

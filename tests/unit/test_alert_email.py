@@ -10,6 +10,7 @@ import pytest
 
 from depotwatch.config import NotificationsConfig
 from depotwatch.models.domain import Deposit, DepositStatus
+from depotwatch.services import mailer
 from depotwatch.services import notifier as mod
 from depotwatch.services.notifier import Notifier
 from depotwatch.views.renderer import RED, render_alert_card
@@ -97,7 +98,7 @@ class FakeSMTP:
 @pytest.fixture
 def smtp(monkeypatch):
     FakeSMTP.sent = []
-    monkeypatch.setattr(mod.smtplib, "SMTP", FakeSMTP)
+    monkeypatch.setattr(mailer.smtplib, "SMTP", FakeSMTP)
     return FakeSMTP.sent
 
 
