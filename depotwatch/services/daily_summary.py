@@ -4,6 +4,8 @@ Chaque matin, après le contrôle de nuit : les dépôts apparus depuis la synth
 par le contrôle de nuit), le nombre de dépôts encore à qualifier, le résultat du contrôle de nuit, l'état
 des caméras et les incidents de supervision. Le message prouve aussi que le système tourne.
 
+Spec 031 : temps sans surveillance (réapprentissages de la référence) par caméra, à titre d'information.
+
 Construction pure (dépôt de données + état des caméras → sujet et texte) : testable sans réseau.
 Aucune plaque ni aucun secret : seulement des liens vers les fiches, où la consultation est tracée.
 """
@@ -14,6 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from depotwatch.config import DailySummaryConfig
+from depotwatch.services.deposit_engine import BLIND_REASONS
 from depotwatch.services.detector import label_fr
 
 NIGHT_NOTE = "contrôle croisé"  # même préfixe que la note des dépôts du contrôle de nuit (runner.NOTE)
@@ -57,6 +60,47 @@ def summary_due(cfg: DailySummaryConfig, repo, now: datetime, retry_after: datet
 
 def _when(d: datetime) -> str:
     return d.astimezone().strftime("%d/%m %H:%M")
+
+
+def _duration(seconds: float) -> str:
+    if seconds < 60:
+        return f"{round(seconds)} s"
+    minutes = round(seconds / 60)
+    return f"{minutes // 60} h {minutes % 60:02d} min" if minutes >= 60 else f"{minutes} min"
+
+
+def blind_lines(periods: list[dict], cameras: list[CameraStatus], since: datetime, now: datetime) -> list[str]:
+    """Par caméra : nombre de réapprentissages, temps sans surveillance (rogné à la période), motifs, pire heure."""
+    lines = []
+    for c in cameras:
+        mine = [p for p in periods if p["camera_id"] == c.camera_id]
+        if not mine:
+            lines.append(f"- {c.name} : aucun réapprentissage")
+            continue
+        total, by_reason, by_hour = 0.0, {}, {}
+        for p in mine:
+            a, b = max(p["started_at"], since), min(p["ended_at"], now)
+            sec = max(0.0, (b - a).total_seconds())
+            total += sec
+            n, t = by_reason.get(p["reason"], (0, 0.0))
+            by_reason[p["reason"]] = (n + 1, t + sec)
+            t = a.astimezone()
+            while t < b:  # répartition heure par heure (heure locale)
+                nxt = min(b, t.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1))
+                by_hour[t.hour] = by_hour.get(t.hour, 0.0) + (nxt - t).total_seconds()
+                t = nxt
+        n = len(mine)
+        reasons = ", ".join(
+            f"{BLIND_REASONS.get(k, k)} {cnt} ({_duration(sec)})"
+            for k, (cnt, sec) in sorted(by_reason.items(), key=lambda kv: -kv[1][1])
+        )
+        plural = "s" if n > 1 else ""
+        line = f"- {c.name} : {n} réapprentissage{plural}, {_duration(total)} sans surveillance — {reasons}"
+        if by_hour:
+            hour, sec = max(by_hour.items(), key=lambda kv: kv[1])
+            line += f" — heure la plus touchée : {hour} h ({_duration(sec)})"
+        lines.append(line)
+    return lines
 
 
 def build_summary(repo, cameras: list[CameraStatus], since: datetime, now: datetime, public_url: str | None) -> Summary:
@@ -107,6 +151,11 @@ def build_summary(repo, cameras: list[CameraStatus], since: datetime, now: datet
                 else f"{r['proposals']} proposition(s), {r['matched']} déjà vue(s) en direct, "
                 f"{r['missed']} manquée(s) possible(s) à vérifier"
             )
+            if r.get("known") or r.get("transient"):
+                found += (
+                    f", écartées : {r.get('known') or 0} sur un dépôt déjà signalé, "
+                    f"{r.get('transient') or 0} passagère(s)"
+                )
             dur = f", {round((r.get('duration_s') or 0) / 60)} min" if r.get("duration_s") else ""
             lines.append(f"- {c.name} : {r['frames']} images, {found}{dur}")
     lines.append("")
@@ -120,6 +169,9 @@ def build_summary(repo, cameras: list[CameraStatus], since: datetime, now: datet
             issues += 1
             seen = f" (dernière image le {_when(c.last_frame_at)})" if c.last_frame_at else ""
             lines.append(f"- {c.name} : hors ligne{seen}")
+    lines.append("")
+    lines.append("SURVEILLANCE INTERROMPUE (réapprentissage de la référence, pour information) :")
+    lines += blind_lines(repo.blind_periods_between(since, now), cameras, since, now)
     events = repo.system_events_between(since, now)
     lines.append("")
     lines.append(f"INCIDENTS DE LA PÉRIODE : {len([e for e in events if e['kind'] == 'problème'])}")

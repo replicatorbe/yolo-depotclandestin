@@ -16,7 +16,13 @@ import numpy as np
 from depotwatch.config import CameraConfig, VerificationConfig
 from depotwatch.models.domain import BBox, Deposit, DepositStatus, Detection, DetectionKind
 from depotwatch.models.repository import DepositRepository
-from depotwatch.services.deposit_engine import SCENE_STATE_LABELS, DepositEngine, SceneState
+from depotwatch.services.deposit_engine import (
+    BLIND_REASONS,
+    SCENE_STATE_LABELS,
+    BlindPeriod,
+    DepositEngine,
+    SceneState,
+)
 from depotwatch.services.detector import Detector, classify_label, label_fr
 from depotwatch.services.evidence import EvidenceStore
 from depotwatch.services.frame_buffer import FrameBuffer
@@ -212,6 +218,16 @@ class CameraController:
             len(self.engine.active),
         )
 
+    def _record_blind(self, b: BlindPeriod) -> None:
+        """Spec 031 : période sans surveillance consignée (journal + base) à la reprise."""
+        log.info(
+            "caméra %s : surveillance reprise après %.0f s (%s)", self.cfg.id, b.seconds, BLIND_REASONS.get(b.reason)
+        )
+        try:
+            self.repo.add_blind_period(self.cfg.id, b.start, b.end, b.reason)
+        except Exception:  # noqa: BLE001 — une mesure ne doit jamais interrompre la détection
+            log.exception("caméra %s : période sans surveillance non enregistrée", self.cfg.id)
+
     def process(self, frame: Frame) -> None:
         t0 = time.monotonic()
         image, ts = frame.image, frame.ts
@@ -237,6 +253,8 @@ class CameraController:
 
         if result.rebaselined:
             log.info("caméra %s : changement d'éclairage global, réapprentissage de la référence", self.cfg.id)
+        if result.blind is not None:
+            self._record_blind(result.blind)
         if result.quality_event == "degraded":
             log.warning("caméra %s : image dégradée (%s), détection suspendue", self.cfg.id, result.quality_reason)
         elif result.quality_event == "restored":

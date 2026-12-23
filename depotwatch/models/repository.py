@@ -160,6 +160,8 @@ CREATE TABLE IF NOT EXISTS crosscheck_runs (
     missed INTEGER NOT NULL,
     error TEXT,
     duration_s REAL,
+    known INTEGER,
+    transient INTEGER,
     UNIQUE (day, camera_id)
 );
 CREATE TABLE IF NOT EXISTS system_events (
@@ -170,6 +172,14 @@ CREATE TABLE IF NOT EXISTS system_events (
     label TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_system_events_at ON system_events(at);
+CREATE TABLE IF NOT EXISTS blind_periods (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    camera_id TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    ended_at TEXT NOT NULL,
+    reason TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_blind_periods_end ON blind_periods(ended_at);
 CREATE TABLE IF NOT EXISTS daily_summaries (
     day TEXT PRIMARY KEY,
     sent_at TEXT NOT NULL
@@ -240,6 +250,7 @@ class DepositRepository:
         self._conn.executescript(_SCHEMA)
         self._migrate()
         self._migrate_utc()
+        self._migrate_crosscheck()
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
 
@@ -259,6 +270,14 @@ class DepositRepository:
                         if utc != value:
                             self._conn.execute(f"UPDATE {table} SET {col}=? WHERE rowid=?", (utc, rowid))
             self._conn.execute("PRAGMA user_version = 1")
+
+    def _migrate_crosscheck(self) -> None:
+        """Spec 031 : propositions écartées (dépôt déjà signalé, passagères) ; NULL pour les anciens contrôles."""
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(crosscheck_runs)")}
+        with self._conn:
+            for col in ("known", "transient"):
+                if col not in cols:
+                    self._conn.execute(f"ALTER TABLE crosscheck_runs ADD COLUMN {col} INTEGER")
 
     def _migrate(self) -> None:
         """Bases créées par une version antérieure : statut « to_review » et colonne « verification »."""
@@ -532,12 +551,26 @@ class DepositRepository:
         missed: int,
         error: str | None,
         duration_s: float,
+        known: int | None = None,
+        transient: int | None = None,
     ) -> None:
         with self._lock, self._conn:
             self._conn.execute(
                 "INSERT OR REPLACE INTO crosscheck_runs (day, camera_id, started_at, frames, proposals, matched,"
-                " missed, error, duration_s) VALUES (?,?,?,?,?,?,?,?,?)",
-                (day, camera_id, _iso(started_at), frames, proposals, matched, missed, error, duration_s),
+                " missed, error, duration_s, known, transient) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    day,
+                    camera_id,
+                    _iso(started_at),
+                    frames,
+                    proposals,
+                    matched,
+                    missed,
+                    error,
+                    duration_s,
+                    known,
+                    transient,
+                ),
             )
 
     def delete_crosscheck(self, day: str, camera_id: str) -> None:
@@ -547,8 +580,8 @@ class DepositRepository:
     def crosscheck_runs(self, limit: int = 60) -> list[dict]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT day, camera_id, started_at, frames, proposals, matched, missed, error, duration_s"
-                " FROM crosscheck_runs ORDER BY day DESC, camera_id LIMIT ?",
+                "SELECT day, camera_id, started_at, frames, proposals, matched, missed, error, duration_s, known,"
+                " transient FROM crosscheck_runs ORDER BY day DESC, camera_id LIMIT ?",
                 (limit,),
             ).fetchall()
         return [dict(r) for r in rows]
@@ -560,6 +593,39 @@ class DepositRepository:
                 (camera_id, _iso(t1), _iso(t2)),
             ).fetchall()
         return [self._from_row(r) for r in rows]
+
+    def deposits_active_between(self, camera_id: str, t1, t2) -> list[Deposit]:
+        """Dépôts présents à un moment de [t1, t2] : apparus avant t2, pas enlevés avant t1, pas des fausses alertes."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM deposits WHERE camera_id=? AND appeared_at <= ? AND status != 'false_positive'"
+                " AND (removed_at IS NULL OR removed_at >= ?)",
+                (camera_id, _iso(t2), _iso(t1)),
+            ).fetchall()
+        return [self._from_row(r) for r in rows]
+
+    # -- temps sans surveillance (spec 031) ------------------------------------------------------
+
+    def add_blind_period(self, camera_id: str, start: datetime, end: datetime, reason: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO blind_periods (camera_id, started_at, ended_at, reason) VALUES (?,?,?,?)",
+                (camera_id, _iso(start), _iso(end), reason),
+            )
+
+    def blind_periods_between(self, t1: datetime, t2: datetime) -> list[dict]:
+        """Périodes qui recoupent [t1, t2] (bornes non rognées)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT camera_id, started_at, ended_at, reason FROM blind_periods"
+                " WHERE ended_at >= ? AND started_at <= ? ORDER BY started_at, id",
+                (_iso(t1), _iso(t2)),
+            ).fetchall()
+        return [{**dict(r), "started_at": _dt(r["started_at"]), "ended_at": _dt(r["ended_at"])} for r in rows]
+
+    def purge_blind_periods(self, before: datetime) -> int:
+        with self._lock, self._conn:
+            return self._conn.execute("DELETE FROM blind_periods WHERE ended_at < ?", (_iso(before),)).rowcount
 
     # -- synthèse quotidienne et incidents (spec 026) ----------------------------------------
 

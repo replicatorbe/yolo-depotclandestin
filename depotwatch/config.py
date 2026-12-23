@@ -294,6 +294,10 @@ class CrosscheckConfig(BaseModel):
     milestone: MilestoneConfig = MilestoneConfig()
     match_before_s: float = Field(900, ge=0, description="proposition jusqu'à ce délai avant l'alerte")
     match_after_s: float = Field(3600, ge=0, description="proposition jusqu'à ce délai après l'alerte")
+    persist_check_s: float = Field(
+        600, ge=0, description="l'objet doit être encore là ce délai plus tard (0 : pas de vérification)"
+    )
+    persist_checks: int = Field(3, ge=1, description="images ultérieures comparées avant de conclure « passager »")
 
 
 class MonitoringConfig(BaseModel):

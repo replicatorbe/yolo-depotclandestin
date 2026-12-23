@@ -54,7 +54,9 @@ Un dépôt n'est pas reconnu par sa forme (les objets sont trop variés) mais pa
   sont jamais fondus dans la référence.
 - **Réapprentissage complet** : au démarrage, après une coupure du flux et lors d'un changement
   d'éclairage global. Ce qui est au sol à ce moment-là fait partie de la scène et ne déclenche pas
-  d'alerte.
+  d'alerte. Chaque période sans surveillance (du changement à la reprise) est enregistrée avec son motif
+  (démarrage, éclairage, coupure du flux, image dégradée) et résumée dans la synthèse du matin : on voit
+  combien de temps la scène n'a pas été surveillée, et à quelle heure (phares au crépuscule, aube).
 
 **Quand un objet est enlevé** (collecte, service propreté) :
 
@@ -216,6 +218,9 @@ Chaque nuit (`crosscheck.hour`), la journée écoulée est relue dans les **enre
 lecture seule : environ une image toutes les 2,5 min, analysée par le détecteur de time-lapse (objets apparus
 qui restent, hors personnes et véhicules, sans ombres ni fantômes). Chaque objet qu'aucune alerte du direct ne
 couvre devient un dépôt **« à vérifier »** (« contrôle croisé : non détecté en direct »), sans notification.
+Deux cas sont écartés et seulement comptés : un objet qui touche un **dépôt déjà signalé et encore présent**
+(quelqu'un fouille ou complète le tas), et un objet **passager**, disparu dix minutes plus tard
+(`crosscheck.persist_check_s`) sur les trois images suivantes (personne accroupie non reconnue, caddie).
 La page **Contrôle** donne, nuit par nuit, les propositions retrouvées ou manquées, et un **rappel estimé**
 (dépôts vus en direct / vus en direct + manqués confirmés). `depotwatch crosscheck --date AAAA-MM-JJ` lance un
 contrôle à la main. Sources : `milestone` (blocs d'enregistrement, extra `milestone`) ou `folder` (images
@@ -349,7 +354,8 @@ reverse proxy HTTPS devant si l'accès dépasse le réseau local.
   choisie (7 h par défaut, après le contrôle de nuit), un courriel (et le webhook s'il est actif) avec les
   dépôts apparus depuis la synthèse précédente (en direct et par le contrôle de nuit, avec leurs liens), le
   nombre de dépôts encore à qualifier, le résultat du contrôle de nuit, l'état des caméras et les incidents
-  de supervision (conservés 90 jours). Sujet « rien à signaler » quand tout va bien : le message prouve
+  de supervision (conservés 90 jours), ainsi que le temps sans surveillance par caméra (nombre de
+  réapprentissages, durée, motifs, heure la plus touchée ; pour information). Sujet « rien à signaler » quand tout va bien : le message prouve
   aussi que le système tourne. Une seule synthèse par jour (redémarrages compris), rattrapée le jour même si
   le service était arrêté, nouvel essai toutes les 15 min en cas d'échec d'envoi. Jamais de plaque.
 

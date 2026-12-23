@@ -4,19 +4,21 @@
 <h1>Contrôle croisé nocturne</h1>
 <p class="muted">Chaque nuit, la journée écoulée est relue dans les enregistrements du VMS : les objets apparus qui
 restent sont comparés aux alertes du direct. Ceux qu'aucune alerte ne couvre deviennent des dépôts
-« à vérifier » (<a href="/?status=to_review">à qualifier</a>).</p>
+« à vérifier » (<a href="/?status=to_review">à qualifier</a>). Sont écartés : les objets posés sur un dépôt déjà
+signalé et encore présent, et les objets disparus dix minutes plus tard (passagers).</p>
 <p><strong>Rappel estimé :</strong>
   {% if estimate.recall is not none %}{{ (estimate.recall * 100) | round | int }} %{% else %}— (pas encore de cas qualifiés){% endif %}
   — {{ estimate.live }} dépôt(s) vu(s) en direct, {{ estimate.missed }} manqué(s) confirmé(s),
   {{ estimate.pending }} manqué(s) possible(s) à qualifier.</p>
 <table>
-  <tr><th>Jour</th><th>Caméra</th><th>Images</th><th>Propositions</th><th>Retrouvées</th><th>Manquées possibles</th><th>Durée</th><th>Erreur</th></tr>
+  <tr><th>Jour</th><th>Caméra</th><th>Images</th><th>Propositions</th><th>Retrouvées</th><th>Manquées possibles</th><th>Sur un dépôt signalé</th><th>Passagères</th><th>Durée</th><th>Erreur</th></tr>
   {% for r in runs %}
   <tr><td>{{ r.day }}</td><td>{{ camera_names.get(r.camera_id, r.camera_id) }}</td><td>{{ r.frames }}</td>
       <td>{{ r.proposals }}</td><td>{{ r.matched }}</td><td><strong>{{ r.missed }}</strong></td>
+      <td>{{ r.known if r.known is not none else '—' }}</td><td>{{ r.transient if r.transient is not none else '—' }}</td>
       <td>{{ (r.duration_s or 0) | round | int }} s</td><td>{{ r.error or '' }}</td></tr>
   {% else %}
-  <tr><td colspan="8">Aucun contrôle pour l'instant.</td></tr>
+  <tr><td colspan="10">Aucun contrôle pour l'instant.</td></tr>
   {% endfor %}
 </table>
 {% endblock %}

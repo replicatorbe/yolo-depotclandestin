@@ -64,6 +64,27 @@ SCENE_STATE_LABELS = {
 }
 
 
+BLIND_REASONS = {
+    "startup": "démarrage",
+    "lighting": "éclairage",
+    "gap": "coupure du flux",
+    "degraded": "image dégradée",
+}
+
+
+@dataclass(slots=True, frozen=True)
+class BlindPeriod:
+    """Période sans surveillance : de la perte de la référence (ou de l'image) à la reprise (spec 031)."""
+
+    start: datetime
+    end: datetime
+    reason: str  # clé de BLIND_REASONS
+
+    @property
+    def seconds(self) -> float:
+        return (self.end - self.start).total_seconds()
+
+
 @dataclass(slots=True)
 class ConfirmedEvent:
     candidate: Candidate
@@ -102,6 +123,7 @@ class StepResult:
     quality_event: str | None = None
     quality_reason: str | None = None
     rebaselined: bool = False
+    blind: BlindPeriod | None = None  # rempli à la reprise de la surveillance
     actors: list[Detection] = field(default_factory=list)
     blobs: list[BBox] = field(default_factory=list)
 
@@ -131,6 +153,8 @@ class DepositEngine:
         self._last_vehicle: datetime | None = None  # dernier véhicule vu dans la scène
         self._last_step: datetime | None = None
         self._missed: dict[int, float] = {}
+        self._blind_start: datetime | None = None
+        self._blind_reason: str | None = None
 
     # -- API ------------------------------------------------------------------
     def add_active(self, deposit_id: int, bbox: BBox, gray: np.ndarray | None = None) -> None:
@@ -147,7 +171,7 @@ class DepositEngine:
         """`detections` en coordonnées d'analyse."""
         gap = (ts - self._last_step).total_seconds() if self._last_step else 0.0
         dt = min(max(gap, 0.0), 10.0)
-        self._last_step = ts
+        previous, self._last_step = self._last_step, ts
 
         actors = [d for d in detections if d.is_actor and self.monitor.overlaps_actor_zone(d.bbox)]
         persons = [d for d in actors if d.kind == DetectionKind.PERSON]
@@ -164,6 +188,7 @@ class DepositEngine:
         q = self.quality.update(gray, ts)
         res.quality_event, res.quality_reason = q.event, q.reason
         if q.degraded:
+            self._blind_from(ts, "degraded")
             self.state = res.state = SceneState.DEGRADED
             self.candidates.clear()
             self._missed.clear()
@@ -171,16 +196,20 @@ class DepositEngine:
             self._probe_due.clear()
             return res
         if self.state == SceneState.DEGRADED:  # retour à la normale : la scène a pu changer
-            self._start_relearning(ts)
+            self._start_relearning(ts, "degraded")
 
         # 1. apprentissage initial, ou réapprentissage après une coupure du flux
         if gap > self.rules.max_frame_gap_s and self.state not in (SceneState.WARMING_UP, SceneState.RELEARNING):
-            self._start_relearning(ts)
+            self._blind_from(previous or ts, "gap")  # sans image depuis la dernière reçue
+            self._start_relearning(ts, "gap")
         if not self.monitor.has_reference or self.state in (SceneState.WARMING_UP, SceneState.RELEARNING):
+            self._blind_from(ts, "startup" if self.state == SceneState.WARMING_UP else "gap")
             needed = self.rules.warmup_seconds if self.state == SceneState.WARMING_UP else self.rules.relearn_seconds
             busy = bool(actors) and not self.rules.warmup_ignore_actors
             if self._learn(gray, ts, busy, needed):
                 self.state = SceneState.CALM
+                res.blind = BlindPeriod(self._blind_start, ts, self._blind_reason)
+                self._blind_start = self._blind_reason = None
             res.state = self.state
             return res
 
@@ -207,7 +236,7 @@ class DepositEngine:
 
         if change.global_change:
             # phares, éclairage public, bascule jour/nuit : on n'apprend pas sur une image passagère
-            self._start_relearning(ts)
+            self._start_relearning(ts, "lighting")
             self._learn(gray, ts, False, self.rules.relearn_seconds)
             res.state = self.state
             res.rebaselined = True
@@ -248,7 +277,13 @@ class DepositEngine:
         return res
 
     # -- interne --------------------------------------------------------------
-    def _start_relearning(self, ts: datetime) -> None:
+    def _blind_from(self, ts: datetime, reason: str) -> None:
+        """Ouvre une période sans surveillance ; une période déjà ouverte garde son début et son motif."""
+        if self._blind_start is None:
+            self._blind_start, self._blind_reason = ts, reason
+
+    def _start_relearning(self, ts: datetime, reason: str) -> None:
+        self._blind_from(ts, reason)
         self.state = SceneState.RELEARNING
         self._learn_start = ts
         self._stable_since = None

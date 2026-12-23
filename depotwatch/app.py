@@ -299,6 +299,7 @@ class Application:
             try:
                 purge(self.repo, self.store, self.cfg.retention_days)
                 self.repo.purge_system_events(datetime.now().astimezone() - timedelta(days=90))
+                self.repo.purge_blind_periods(datetime.now().astimezone() - timedelta(days=90))
                 self.purge_prospection()
                 self.calibrate_plates()
             except Exception:  # noqa: BLE001

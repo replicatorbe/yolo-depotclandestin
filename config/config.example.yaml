@@ -92,6 +92,8 @@ crosscheck:                   # contrôle croisé nocturne : dépôts manqués e
   step_s: 150                 # une image toutes les 150 s d'enregistrement
   source: folder              # folder (images AAAA-MM-JJ_HH-MM-SS.jpg exportées) | milestone (lecture des blocs)
   folder: null
+  persist_check_s: 600        # un objet doit être encore là 10 min plus tard (sinon « passager ») ; 0 : désactivé
+  persist_checks: 3           # images ultérieures comparées avant de l'écarter (un passant peut masquer l'objet)
   milestone:                  # extra « milestone » : pip install -e .[milestone]
     root: null                # chemin UNC du stockage, ex. \\\\serveur\\E$\\MediaDatabase\\<stockage>
     username: "${MILESTONE_USER}"
