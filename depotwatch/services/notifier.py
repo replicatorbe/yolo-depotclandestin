@@ -150,14 +150,29 @@ class Notifier:
                 results[name] = False
         return results
 
-    def notify_text(self, subject: str, text: str) -> dict[str, bool]:
-        """Message texte libre (synthèse quotidienne, spec 026) : courriel et webhook actifs, sans pièce jointe."""
+    def notify_text(
+        self,
+        subject: str,
+        text: str,
+        deposits: list[Deposit] | None = None,
+        camera_names: dict[str, str] | None = None,
+        max_images: int = 0,
+    ) -> dict[str, bool]:
+        """Message texte libre (synthèse quotidienne, spec 026) : courriel et webhook actifs.
+
+        Spec 032 : avec `deposits`, le courriel joint l'image de synthèse des `max_images` plus récents et
+        les affiche dans une version HTML ; le webhook reste en texte seul.
+        """
         payload = {"event": "summary.daily", "at": datetime.now().astimezone().isoformat(), "subject": subject,
                    "text": text}  # fmt: skip
         results: dict[str, bool] = {}
         for name, on, send in (
             ("webhook", self.cfg.webhook.enabled, lambda: self._webhook(payload)),
-            ("email", self.cfg.email.enabled, lambda: self._email_text(subject, payload)),
+            (
+                "email",
+                self.cfg.email.enabled,
+                lambda: self._email_text(subject, payload, deposits, camera_names or {}, max_images),
+            ),
         ):
             if not on:
                 continue
@@ -169,13 +184,54 @@ class Notifier:
                 results[name] = False
         return results
 
-    def _email_text(self, subject: str, payload: dict) -> None:
+    def _summary_images(self, deposits: list[Deposit], names: dict[str, str], cap: int) -> tuple[list, int]:
+        """(dépôt, image JPEG) des `cap` dépôts les plus récents qui ont une image ; nombre de dépôts non illustrés."""
+        if cap <= 0 or not deposits:
+            return [], 0
+        recent = sorted(deposits, key=lambda d: d.appeared_at)[-cap:]
+        out = []
+        for d in recent:
+            card = self._alert_card(d, names.get(d.camera_id, d.camera_id))
+            if card is not None:
+                out.append((d, card))
+        return out, max(0, len(deposits) - cap)
+
+    def _email_text(
+        self,
+        subject: str,
+        payload: dict,
+        deposits: list[Deposit] | None = None,
+        names: dict[str, str] | None = None,
+        max_images: int = 0,
+    ) -> None:
         c = self.cfg.email
         if not (c.host and c.sender and c.recipients):
             raise ValueError("email.host, email.sender et email.recipients sont requis")
         msg = EmailMessage()
         msg["Subject"], msg["From"], msg["To"] = subject, c.sender, ", ".join(c.recipients)
-        msg.set_content(payload["text"] + "\n\nMessage automatique DepotWatch.")
+        images, hidden = self._summary_images(deposits or [], names or {}, max_images)
+        text = payload["text"]
+        if images or hidden:
+            note = []
+            if images:
+                files = ", ".join(f"depot-{d.id}.jpg" for d, _ in images)
+                note.append(
+                    f"Images jointes ({files}) : l'objet apparu est dans le cadre rouge ; en bas, gros plans "
+                    "avant / après."
+                )
+            if hidden:
+                note.append(f"{hidden} autres dépôts : voir l'interface.")
+            text += "\n\n" + "\n".join(note)
+        msg.set_content(text + "\n\nMessage automatique DepotWatch.")
+        if deposits is not None:  # synthèse : version HTML, même sans image
+            from depotwatch.services.daily_summary import summary_html
+
+            cids = {d.id: make_msgid(domain="depotwatch") for d, _ in images}
+            msg.add_alternative(summary_html(text, {k: v[1:-1] for k, v in cids.items()}), subtype="html")
+            for d, card in images:
+                msg.get_payload()[1].add_related(card, maintype="image", subtype="jpeg", cid=cids[d.id])
+            for d, card in images:
+                msg.add_attachment(card, maintype="image", subtype="jpeg", filename=f"depot-{d.id}.jpg")
         send_mail(c, msg)
 
     def _webhook(self, payload: dict) -> None:

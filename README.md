@@ -355,7 +355,10 @@ reverse proxy HTTPS devant si l'accès dépasse le réseau local.
   dépôts apparus depuis la synthèse précédente (en direct et par le contrôle de nuit, avec leurs liens), le
   nombre de dépôts encore à qualifier, le résultat du contrôle de nuit, l'état des caméras et les incidents
   de supervision (conservés 90 jours), ainsi que le temps sans surveillance par caméra (nombre de
-  réapprentissages, durée, motifs, heure la plus touchée ; pour information). Sujet « rien à signaler » quand tout va bien : le message prouve
+  réapprentissages, durée, motifs, heure la plus touchée ; pour information). Le courriel a une version HTML
+  et montre, sous chaque nouveau dépôt, son **image de synthèse** (vue d'ensemble avec l'objet dans un cadre
+  rouge, gros plans avant / après), aussi jointe en `depot-<n°>.jpg` (`daily_summary.max_images`, 6 par
+  défaut, les plus récents ; jamais d'image de l'auteur). Sujet « rien à signaler » quand tout va bien : le message prouve
   aussi que le système tourne. Une seule synthèse par jour (redémarrages compris), rattrapée le jour même si
   le service était arrêté, nouvel essai toutes les 15 min en cas d'échec d'envoi. Jamais de plaque.
 

@@ -164,7 +164,9 @@ class Application:
             return False
         s = build_summary(self.repo, self.camera_statuses(now), period_start(self.repo, now), now,
                           self.cfg.web.public_url)  # fmt: skip
-        results = self.notifier.notify_text(s.subject, s.text)
+        names = {c.id: c.name for c in self.cfg.cameras}
+        results = self.notifier.notify_text(s.subject, s.text, deposits=s.deposits, camera_names=names,
+                                            max_images=self.cfg.notifications.daily_summary.max_images)  # fmt: skip
         if results and any(results.values()):
             self.repo.mark_summary_sent(now.date().isoformat(), now)
             self._summary_retry = None

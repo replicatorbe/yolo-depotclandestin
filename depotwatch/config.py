@@ -188,6 +188,7 @@ class DailySummaryConfig(BaseModel):
 
     enabled: bool = False
     hour: int = Field(7, ge=0, le=23, description="heure d'envoi (après le contrôle de nuit)")
+    max_images: int = Field(6, ge=0, description="images de synthèse jointes (nouveaux dépôts les plus récents)")
 
 
 class NotificationsConfig(BaseModel):

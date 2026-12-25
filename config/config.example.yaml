@@ -29,6 +29,7 @@ notifications:
   daily_summary:              # synthèse du matin : dépôts, en attente, contrôle de nuit, incidents
     enabled: false
     hour: 7                   # après le contrôle de nuit (crosscheck.hour)
+    max_images: 6             # image de synthèse jointe pour chaque nouveau dépôt (les 6 plus récents) ; 0 : aucune
   webhook:
     enabled: false
     url: null                 # ex. ${DEPOTWATCH_WEBHOOK_URL}

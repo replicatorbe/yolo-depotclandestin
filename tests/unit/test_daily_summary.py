@@ -124,7 +124,7 @@ def test_application_tick_sends_once_and_retries_after_failure(tmp_path, monkeyp
     app = Application(cfg, detector=NullDetector(), sources={"cam1": object()})
     sent, fail = [], {"n": 1}
 
-    def fake(subject, text):
+    def fake(subject, text, **kw):
         if fail["n"]:
             fail["n"] -= 1
             return {"email": False}

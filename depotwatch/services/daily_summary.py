@@ -6,13 +6,17 @@ des caméras et les incidents de supervision. Le message prouve aussi que le sys
 
 Spec 031 : temps sans surveillance (réapprentissages de la référence) par caméra, à titre d'information.
 
+Spec 032 : version HTML du même texte, avec l'image de synthèse de chaque nouveau dépôt sous sa ligne.
+
 Construction pure (dépôt de données + état des caméras → sujet et texte) : testable sans réseau.
 Aucune plaque ni aucun secret : seulement des liens vers les fiches, où la consultation est tracée.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import html
+import re
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from depotwatch.config import DailySummaryConfig
@@ -39,6 +43,7 @@ class Summary:
     new_deposits: int
     pending: int
     issues: int
+    deposits: list = field(default_factory=list)  # nouveaux dépôts de la période (images de la synthèse)
 
 
 def period_start(repo, now: datetime) -> datetime:
@@ -197,4 +202,63 @@ def build_summary(repo, cameras: list[CameraStatus], since: datetime, now: datet
     subject = f"[DepotWatch] Synthèse du {date} : {state}"
     header = f"Synthèse DepotWatch du {date}"
     text = "\n".join([header, "=" * len(header), "", *lines, "", "Interface : " + (base or "(non configurée)")])
-    return Summary(subject, text, len(new), pending, issues)
+    return Summary(subject, text, len(new), pending, issues, list(new))
+
+
+_DEPOSIT_LINE = re.compile(r"^- n° (\d+) ")
+_URL = re.compile(r"(https?://[^\s<>\"]+)")
+
+
+def _linkify(escaped: str) -> str:
+    return _URL.sub(lambda m: f'<a href="{m.group(1)}">{m.group(1)}</a>', escaped)
+
+
+def summary_html(text: str, images: dict[int, str]) -> str:
+    """Le texte de la synthèse en HTML : sections titrées, liens cliquables, image de chaque dépôt sous sa ligne.
+
+    `images` : n° de dépôt → Content-ID (sans chevrons) de son image de synthèse jointe au courriel.
+    """
+    out: list[str] = []
+    pending_img: str | None = None
+
+    def flush() -> None:
+        nonlocal pending_img
+        if pending_img:
+            out.append(
+                f'<p><img src="cid:{pending_img}" alt="Synthèse du dépôt" style="max-width:100%;'
+                f'border:1px solid #ccc"></p>'
+            )
+            pending_img = None
+
+    lines = text.splitlines()
+    for i, raw in enumerate(lines):
+        line = raw.rstrip()
+        if set(line) == {"="}:
+            continue
+        is_link = line.startswith("  ") and _URL.search(line)
+        if not is_link:
+            flush()
+        if not line:
+            continue
+        esc = _linkify(html.escape(line.strip()))
+        if i == 0:
+            out.append(f"<h2>{esc}</h2>")
+        elif line[:1].isupper() and line.split(" ")[0].isupper() and len(line.split(" ")[0]) > 2:
+            out.append(f"<h3>{esc}</h3>")
+        elif line.startswith("- "):
+            m = _DEPOSIT_LINE.match(line)
+            if m and int(m.group(1)) in images:
+                pending_img = images[int(m.group(1))]
+                out.append(f"<p><b>{esc}</b></p>")
+            else:
+                out.append(f'<p style="margin:2px 0">{esc}</p>')
+        elif is_link:
+            out.append(f'<p style="margin:2px 0 2px 16px">{esc}</p>')
+        else:
+            out.append(f"<p>{esc}</p>")
+    flush()
+    body = "\n".join(out)
+    return (
+        '<html><body style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#222">'
+        f"{body}<p><small>Message automatique DepotWatch.</small></p></body></html>"
+    )
